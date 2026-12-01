@@ -131,8 +131,180 @@ class _PurchaseOrderScreenState extends ConsumerState<PurchaseOrderScreen> {
   Widget build(BuildContext context) {
     final productsAsync = ref.watch(productsStreamProvider);
     final suppliersAsync = ref.watch(suppliersStreamProvider);
-    final moneyFmt = NumberFormat.currency(symbol: '\$');
+    final moneyFmt = ref.watch(currencyFormatterProvider);
     final dateFmt = DateFormat('dd/MM/yyyy');
+
+    final isMobile = MediaQuery.of(context).size.width < 768;
+
+    final productBrowser = Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: TextField(
+            decoration: const InputDecoration(
+              hintText: 'Buscar producto...',
+              prefixIcon: Icon(Icons.search_rounded),
+              border: OutlineInputBorder(),
+              contentPadding: EdgeInsets.symmetric(vertical: 10),
+            ),
+          ),
+        ),
+        Expanded(
+          child: productsAsync.when(
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (e, _) => Center(child: Text('Error: $e')),
+            data: (products) => ListView.builder(
+              itemCount: products.length,
+              itemBuilder: (ctx, i) {
+                final p = products[i];
+                return ListTile(
+                  dense: true,
+                  title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  subtitle: Text('Costo: ${moneyFmt.format(p.cost)}  •  Stock: ${p.stock}', style: const TextStyle(fontSize: 11)),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.add_circle_rounded, color: AppColors.primary),
+                    onPressed: () => _addProduct(p),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final orderForm = SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Supplier dropdown
+          suppliersAsync.when(
+            loading: () => const LinearProgressIndicator(),
+            error: (e, _) => const SizedBox(),
+            data: (suppliers) => DropdownButtonFormField(
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Proveedor', prefixIcon: Icon(Icons.local_shipping_rounded), border: OutlineInputBorder()),
+              initialValue: _selectedSupplier,
+              items: [
+                const DropdownMenuItem(value: null, child: Text('Proveedor General')),
+                ...suppliers.map((s) => DropdownMenuItem(value: s, child: Text(s.name))),
+              ],
+              onChanged: (v) => setState(() => _selectedSupplier = v),
+            ),
+          ),
+          const SizedBox(height: 12),
+          // Expected date
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.calendar_today_rounded, color: AppColors.primary),
+            title: Text(_expectedDate == null ? 'Fecha esperada de entrega' : 'Entrega: ${dateFmt.format(_expectedDate!)}'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () async {
+              final d = await showDatePicker(context: context, initialDate: DateTime.now().add(const Duration(days: 7)), firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 180)));
+              if (d != null) setState(() => _expectedDate = d);
+            },
+          ),
+          const Divider(),
+          // Order lines
+          if (_lines.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(32),
+              child: Center(
+                child: Text(
+                  isMobile ? 'Agrega productos desde la pestaña Productos' : 'Agrega productos desde el panel izquierdo',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.grey),
+                ),
+              ),
+            )
+          else
+            ..._lines.map((line) => Card(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(line.productName, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14), maxLines: 2, overflow: TextOverflow.ellipsis),
+                          Text('${moneyFmt.format(line.unitCost)} c/u', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                        ],
+                      ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline_rounded),
+                          onPressed: () => setState(() {
+                            if (line.quantity > 1) {
+                              line.quantity--;
+                            } else {
+                              _lines.remove(line);
+                            }
+                          }),
+                        ),
+                        Text('${line.quantity}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                        IconButton(
+                          icon: const Icon(Icons.add_circle_outline_rounded),
+                          onPressed: () => setState(() => line.quantity++),
+                        ),
+                      ],
+                    ),
+                    Text(moneyFmt.format(line.subtotal), style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primary)),
+                  ],
+                ),
+              ),
+            )),
+          const Divider(),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Text('TOTAL: ', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+              Text(moneyFmt.format(_total), style: Theme.of(context).textTheme.titleLarge?.copyWith(color: AppColors.primary, fontWeight: FontWeight.w900)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _notesCtrl,
+            decoration: const InputDecoration(labelText: 'Notas para el proveedor', prefixIcon: Icon(Icons.note_alt_rounded), border: OutlineInputBorder()),
+            maxLines: 2,
+          ),
+        ],
+      ),
+    );
+
+    if (isMobile) {
+      return DefaultTabController(
+        length: 2,
+        child: Scaffold(
+          appBar: AppBar(
+            title: const Text('Nueva Orden de Compra'),
+            actions: [
+              TextButton.icon(
+                onPressed: _isSaving ? null : _save,
+                icon: _isSaving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.save_rounded),
+                label: const Text('Guardar'),
+              ),
+            ],
+            bottom: TabBar(
+              tabs: [
+                const Tab(text: 'Productos'),
+                Tab(text: 'Orden (${_lines.length})'),
+              ],
+            ),
+          ),
+          body: TabBarView(
+            children: [
+              productBrowser,
+              orderForm,
+            ],
+          ),
+        ),
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -148,123 +320,9 @@ class _PurchaseOrderScreenState extends ConsumerState<PurchaseOrderScreen> {
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Left: product browser
-          Expanded(
-            flex: 2,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: TextField(
-                    decoration: const InputDecoration(
-                      hintText: 'Buscar producto...',
-                      prefixIcon: Icon(Icons.search_rounded),
-                      border: OutlineInputBorder(),
-                      contentPadding: EdgeInsets.symmetric(vertical: 10),
-                    ),
-                  ),
-                ),
-                Expanded(
-                  child: productsAsync.when(
-                    loading: () => const Center(child: CircularProgressIndicator()),
-                    error: (e, _) => Center(child: Text('Error: $e')),
-                    data: (products) => ListView.builder(
-                      itemCount: products.length,
-                      itemBuilder: (ctx, i) {
-                        final p = products[i];
-                        return ListTile(
-                          dense: true,
-                          title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                          subtitle: Text('Costo: \$${p.cost.toStringAsFixed(2)}  •  Stock: ${p.stock}', style: const TextStyle(fontSize: 11)),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.add_circle_rounded, color: AppColors.primary),
-                            onPressed: () => _addProduct(p),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+          Expanded(flex: 2, child: productBrowser),
           const VerticalDivider(width: 1),
-          // Right: order
-          Expanded(
-            flex: 3,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // Supplier dropdown
-                  suppliersAsync.when(
-                    loading: () => const LinearProgressIndicator(),
-                    error: (e, _) => const SizedBox(),
-                    data: (suppliers) => DropdownButtonFormField(
-                      decoration: const InputDecoration(labelText: 'Proveedor', prefixIcon: Icon(Icons.local_shipping_rounded), border: OutlineInputBorder()),
-                      initialValue: _selectedSupplier,
-                      items: [
-                        const DropdownMenuItem(value: null, child: Text('Proveedor General')),
-                        ...suppliers.map((s) => DropdownMenuItem(value: s, child: Text(s.name))),
-                      ],
-                      onChanged: (v) => setState(() => _selectedSupplier = v),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  // Expected date
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.calendar_today_rounded, color: AppColors.primary),
-                    title: Text(_expectedDate == null ? 'Fecha esperada de entrega' : 'Entrega: ${dateFmt.format(_expectedDate!)}'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () async {
-                      final d = await showDatePicker(context: context, initialDate: DateTime.now().add(const Duration(days: 7)), firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 180)));
-                      if (d != null) setState(() => _expectedDate = d);
-                    },
-                  ),
-                  const Divider(),
-                  // Order lines
-                  if (_lines.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(32),
-                      child: Center(child: Text('Agrega productos desde el panel izquierdo', style: TextStyle(color: Colors.grey))),
-                    )
-                  else
-                    ..._lines.map((line) => Card(
-                      child: ListTile(
-                        title: Text(line.productName, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                        subtitle: Text('\$${line.unitCost.toStringAsFixed(2)} c/u'),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(icon: const Icon(Icons.remove_circle_outline_rounded), onPressed: () => setState(() { if (line.quantity > 1) line.quantity--; else _lines.remove(line); })),
-                            Text('${line.quantity}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                            IconButton(icon: const Icon(Icons.add_circle_outline_rounded), onPressed: () => setState(() => line.quantity++)),
-                            const SizedBox(width: 8),
-                            Text(moneyFmt.format(line.subtotal), style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primary)),
-                          ],
-                        ),
-                      ),
-                    )),
-                  const Divider(),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      Text('TOTAL: ', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-                      Text(moneyFmt.format(_total), style: Theme.of(context).textTheme.titleLarge?.copyWith(color: AppColors.primary, fontWeight: FontWeight.w900)),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _notesCtrl,
-                    decoration: const InputDecoration(labelText: 'Notas para el proveedor', prefixIcon: Icon(Icons.note_alt_rounded), border: OutlineInputBorder()),
-                    maxLines: 2,
-                  ),
-                ],
-              ),
-            ),
-          ),
+          Expanded(flex: 3, child: orderForm),
         ],
       ),
     );

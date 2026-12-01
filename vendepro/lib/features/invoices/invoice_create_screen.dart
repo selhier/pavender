@@ -12,22 +12,31 @@ import '../../core/utils/dr_utils.dart';
 import 'package:simple_barcode_scanner/simple_barcode_scanner.dart';
 
 class _CartItem {
-  final dynamic product;
+  final String id;
+  final String name;
+  final double unitPrice;
+  final bool isService;
+  final int minStock;
   int quantity;
   double discount;
   final double taxRate;
-  
+
   _CartItem({
-    required this.product, 
-    this.quantity = 1, 
+    required this.id,
+    required this.name,
+    required this.unitPrice,
+    this.isService = false,
+    this.minStock = 5,
+    this.quantity = 1,
     this.discount = 0,
     required this.taxRate,
   });
 
   double get subtotal =>
-      (product.price as double) * quantity * (1 - discount / 100);
-      
-  double get itemTaxAmount => subtotal * taxRate;
+      unitPrice * quantity * (1 - discount / 100);
+
+  double itemTaxAmountFor(bool applyItbis) =>
+      applyItbis ? subtotal * taxRate : 0.0;
 }
 
 class InvoiceCreateScreen extends ConsumerStatefulWidget {
@@ -45,7 +54,9 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
   final _taxIdCtrl = TextEditingController();
   bool _isLoading = false;
   bool _isValidatingRnc = false;
+  bool _applyItbis = true;
   String _productSearch = '';
+  String? _selectedCategoryId;
   String _currency = 'DOP';
   final _exchangeRateCtrl = TextEditingController(text: '1.0');
   String? _ncfType; // DR Localization
@@ -56,11 +67,18 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
   @override
   Widget build(BuildContext context) {
     final products = ref.watch(productsStreamProvider).value ?? [];
+    final categories = ref.watch(categoriesStreamProvider).value ?? [];
+    final business = ref.watch(businessProvider).valueOrNull;
     final cardFeePct = ref.watch(cardFeeProvider).value ?? 0.0;
-    double totalTaxAmount = _cart.fold(0, (s, i) => s + i.itemTaxAmount);
-    double fee = _paymentMethod == 'card' ? (_subtotal + totalTaxAmount) * (cardFeePct / 100.0) : 0.0;
+    double totalTaxAmount =
+        _cart.fold(0, (s, i) => s + i.itemTaxAmountFor(_applyItbis));
+    double fee = _paymentMethod == 'card'
+        ? (_subtotal + totalTaxAmount) * (cardFeePct / 100.0)
+        : 0.0;
     double finalTotal = _subtotal + totalTaxAmount + fee;
     final isMobile = MediaQuery.of(context).size.width < 768;
+    final defaultTaxRate =
+        (business != null && business.taxRate > 0) ? business.taxRate / 100.0 : 0.18;
 
     final width = MediaQuery.of(context).size.width;
     Widget cartPanel = Container(
@@ -82,9 +100,25 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
           // Cart items
           Expanded(
             child: _cart.isEmpty
-                ? const Center(
-                    child: Text('Selecciona productos',
-                        style: TextStyle(color: Colors.grey)))
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Selecciona productos o agrega un servicio',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.grey)),
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: () => _showAddServiceDialog(defaultTaxRate),
+                            icon: const Icon(Icons.miscellaneous_services_rounded, size: 18),
+                            label: const Text('Agregar Servicio'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
                 : ListView.builder(
                     padding: const EdgeInsets.all(8),
                     itemCount: _cart.length,
@@ -101,12 +135,32 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
           const Divider(height: 1),
           // Scrollable summary / actions section
           Flexible(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
+            child: Scrollbar(
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
               child: Column(
                 children: [
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Aplicar ITBIS',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      _applyItbis ? 'Impuesto incluido en cálculo' : 'Factura exenta (0%)',
+                      style: const TextStyle(fontSize: 11, color: Colors.grey),
+                    ),
+                    value: _applyItbis,
+                    onChanged: (v) => setState(() => _applyItbis = v),
+                  ),
+                  const SizedBox(height: 4),
                   _SummaryRow('Subtotal', '\$${_subtotal.toStringAsFixed(2)}'),
-                  _SummaryRow('Impuesto', '\$${totalTaxAmount.toStringAsFixed(2)}'),
+                  _SummaryRow(
+                    _applyItbis ? 'ITBIS / Impuesto' : 'ITBIS (Exento)',
+                    '\$${totalTaxAmount.toStringAsFixed(2)}',
+                  ),
                   if (_paymentMethod == 'card' && fee > 0)
                     _SummaryRow('Comisión Tarjeta', '\$${fee.toStringAsFixed(2)}'),
                   const Divider(),
@@ -221,6 +275,7 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
                 ],
               ),
             ),
+            ),
           ),
         ],
       ),
@@ -229,47 +284,88 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
     Widget bodyContent = Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(12),
-          child: AppSearchBar(
-            hint: 'Buscar producto...',
-            onChanged: (v) => setState(() => _productSearch = v),
-            suffixIcon: IconButton(
-              icon: const Icon(Icons.qr_code_scanner_rounded,
-                  color: AppColors.primary),
-              onPressed: () async {
-                var res = await SimpleBarcodeScanner.scanBarcode(
-                  context,
-                  barcodeAppBar: const BarcodeAppBar(
-                    appBarTitle: 'Escanear Producto',
-                    centerTitle: false,
-                    enableBackButton: true,
-                    backButtonIcon: Icon(Icons.arrow_back_ios),
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: AppSearchBar(
+                  hint: 'Buscar producto...',
+                  onChanged: (v) => setState(() => _productSearch = v),
+                  suffixIcon: IconButton(
+                    icon: const Icon(Icons.qr_code_scanner_rounded,
+                        color: AppColors.primary),
+                    onPressed: () async {
+                      var res = await SimpleBarcodeScanner.scanBarcode(
+                        context,
+                        barcodeAppBar: const BarcodeAppBar(
+                          appBarTitle: 'Escanear Producto',
+                          centerTitle: false,
+                          enableBackButton: true,
+                          backButtonIcon: Icon(Icons.arrow_back_ios),
+                        ),
+                        isShowFlashIcon: true,
+                        delayMillis: 500,
+                      );
+                      if (res is String && res != '-1') {
+                        final p =
+                            products.where((p) => p.sku == res).firstOrNull;
+                        if (p != null) {
+                          _addToCart(p);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                                content: Text('Agregado: ${p.name}'),
+                                backgroundColor: AppColors.success),
+                          );
+                        } else {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                                content: Text('Producto no encontrado'),
+                                backgroundColor: AppColors.error),
+                          );
+                        }
+                      }
+                    },
                   ),
-                  isShowFlashIcon: true,
-                  delayMillis: 500,
-                );
-                if (res is String && res != '-1') {
-                  final p =
-                      products.where((p) => p.sku == res).firstOrNull;
-                  if (p != null) {
-                    _addToCart(p);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                          content: Text('Agregado: ${p.name}'),
-                          backgroundColor: AppColors.success),
-                    );
-                  } else {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content: Text('Producto no encontrado'),
-                          backgroundColor: AppColors.error),
-                    );
-                  }
-                }
-              },
-            ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonalIcon(
+                onPressed: () => _showAddServiceDialog(defaultTaxRate),
+                icon: const Icon(Icons.miscellaneous_services_rounded, size: 18),
+                label: Text(isMobile ? 'Servicio' : 'Agregar Servicio'),
+              ),
+            ],
           ),
         ),
+        if (categories.isNotEmpty)
+          SizedBox(
+            height: 44,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: FilterChip(
+                    label: const Text('Todas'),
+                    selected: _selectedCategoryId == null,
+                    onSelected: (_) => setState(() => _selectedCategoryId = null),
+                  ),
+                ),
+                ...categories.map((c) => Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: FilterChip(
+                        label: Text('${c.icon} ${c.name}'),
+                        selected: _selectedCategoryId == c.id,
+                        onSelected: (selected) => setState(
+                          () => _selectedCategoryId = selected ? c.id : null,
+                        ),
+                      ),
+                    )),
+              ],
+            ),
+          ),
+        const SizedBox(height: 8),
         Expanded(
           child: GridView.builder(
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -282,7 +378,7 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
             itemCount: _filteredProducts(products).length,
             itemBuilder: (_, i) {
               final p = _filteredProducts(products)[i];
-              final inCart = _cart.any((c) => c.product.id == p.id);
+              final inCart = _cart.any((c) => c.id == p.id);
               return GestureDetector(
                 onTap: () => _addToCart(p),
                 child: AnimatedContainer(
@@ -390,25 +486,128 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
   }
 
   List _filteredProducts(List products) {
-    if (_productSearch.isEmpty) return products;
-    final q = _productSearch.toLowerCase();
-    return products
-        .where((p) => p.name.toLowerCase().contains(q))
-        .toList();
+    return products.where((p) {
+      final matchesCat =
+          _selectedCategoryId == null || p.categoryId == _selectedCategoryId;
+      if (!matchesCat) return false;
+      if (_productSearch.isEmpty) return true;
+      final q = _productSearch.toLowerCase();
+      return (p.name as String).toLowerCase().contains(q) ||
+          ((p.sku as String?)?.toLowerCase().contains(q) ?? false);
+    }).toList();
   }
 
   void _addToCart(dynamic product) {
     setState(() {
-      final idx = _cart.indexWhere((c) => c.product.id == product.id);
+      final idx = _cart.indexWhere((c) => !c.isService && c.id == product.id);
       if (idx >= 0) {
         _cart[idx].quantity++;
       } else {
         _cart.add(_CartItem(
-          product: product,
+          id: product.id as String,
+          name: product.name as String,
+          unitPrice: product.price as double,
+          minStock: product.minStock as int? ?? 5,
           taxRate: product.taxRate as double,
         ));
       }
     });
+  }
+
+  Future<void> _showAddServiceDialog(double defaultTaxRate) async {
+    final descCtrl = TextEditingController();
+    final priceCtrl = TextEditingController();
+    final qtyCtrl = TextEditingController(text: '1');
+    bool serviceTaxed = _applyItbis;
+
+    final item = await showDialog<_CartItem>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Agregar Servicio / Concepto'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: descCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Descripción del servicio *',
+                    hintText: 'Ej. Mantenimiento de equipo',
+                  ),
+                  autofocus: true,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: TextField(
+                        controller: priceCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'Precio *',
+                          prefixText: '\$ ',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: qtyCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Cant.',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text('Aplica ITBIS (${(defaultTaxRate * 100).toStringAsFixed(0)}%)'),
+                  value: serviceTaxed,
+                  onChanged: (v) => setDialogState(() => serviceTaxed = v),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final name = descCtrl.text.trim();
+                final price = double.tryParse(priceCtrl.text.trim()) ?? 0.0;
+                final qty = int.tryParse(qtyCtrl.text.trim()) ?? 1;
+                if (name.isEmpty || price <= 0 || qty <= 0) return;
+
+                Navigator.pop(
+                  ctx,
+                  _CartItem(
+                    id: 'service_${const Uuid().v4()}',
+                    name: name,
+                    unitPrice: price,
+                    quantity: qty,
+                    isService: true,
+                    taxRate: serviceTaxed ? defaultTaxRate : 0.0,
+                  ),
+                );
+              },
+              child: const Text('Agregar'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (item != null && mounted) {
+      setState(() => _cart.add(item));
+    }
   }
 
   Future<void> _lookupRNC() async {
@@ -518,6 +717,7 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
       }
 
       final String status = _paymentMethod == 'credit' ? 'issued' : 'paid';
+      final now = DateTime.now();
 
       await db.invoicesDao.insertInvoice(InvoicesCompanion(
         id: drift.Value(id),
@@ -537,6 +737,9 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
         exchangeRate: drift.Value(double.tryParse(_exchangeRateCtrl.text) ?? 1.0),
         businessId: drift.Value(bId),
         notes: drift.Value(_notesCtrl.text.isEmpty ? null : _notesCtrl.text),
+        createdAt: drift.Value(now),
+        issuedAt: drift.Value(now),
+        updatedAt: drift.Value(now),
       ));
 
       final List<String> lowStockItems = [];
@@ -544,24 +747,26 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
         await db.invoicesDao.insertItem(InvoiceItemsCompanion(
           id: drift.Value(const Uuid().v4()),
           invoiceId: drift.Value(id),
-          productId: drift.Value(item.product.id as String),
-          productName: drift.Value(item.product.name as String),
-          unitPrice: drift.Value(item.product.price as double),
+          productId: drift.Value(item.id),
+          productName: drift.Value(item.name),
+          unitPrice: drift.Value(item.unitPrice),
           quantity: drift.Value(item.quantity),
           discount: drift.Value(item.discount),
-          taxAmount: drift.Value(item.itemTaxAmount),
+          taxAmount: drift.Value(item.itemTaxAmountFor(_applyItbis)),
           subtotal: drift.Value(item.subtotal),
         ));
-        // Decrease stock
-        final currentStock = item.product.stock as int;
-        final newStock = currentStock - item.quantity;
-        await db.productsDao.updateStock(item.product.id as String,
-            newStock < 0 ? 0 : newStock);
-            
-        // Check for low stock alert
-        final minStock = item.product.minStock as int? ?? 5;
-        if (newStock <= minStock) {
-          lowStockItems.add(item.product.name as String);
+
+        if (!item.isService) {
+          // Decrease stock using relative delta so concurrent sales merge cleanly
+          final nextStock = await db.productsDao.adjustStock(
+            item.id,
+            -item.quantity,
+          );
+
+          // Check for low stock alert
+          if (nextStock <= item.minStock) {
+            lowStockItems.add(item.name);
+          }
         }
       }
 
@@ -666,9 +871,34 @@ class _CartItemTile extends StatelessWidget {
             Row(
               children: [
                 Expanded(
-                  child: Text(item.product.name as String,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w600, fontSize: 13)),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(item.name,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w600, fontSize: 13)),
+                      ),
+                      if (item.isService) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'Servicio',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
                 IconButton(
                     icon: const Icon(Icons.close_rounded,

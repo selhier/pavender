@@ -1,6 +1,7 @@
 // lib/core/providers/providers.dart
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../database/app_database.dart';
 import '../sync/sync_service.dart';
@@ -45,8 +46,23 @@ final productsStreamProvider = StreamProvider.autoDispose((ref) {
   return db.productsDao.watchAll(bId);
 });
 
-// Low stock products
+// Categories stream
+final categoriesStreamProvider = StreamProvider.autoDispose((ref) {
+  final db = ref.watch(databaseProvider);
+  final bId = ref.watch(currentBusinessIdProvider);
+  return db.productsDao.watchCategories(bId);
+});
+
+// Local employees stream
+final usersStreamProvider = StreamProvider.autoDispose((ref) {
+  final db = ref.watch(databaseProvider);
+  final bId = ref.watch(currentBusinessIdProvider);
+  return db.authDao.watchByBusiness(bId);
+});
+
+// Low stock products (reactive to product stream updates)
 final lowStockProvider = FutureProvider.autoDispose((ref) {
+  ref.watch(productsStreamProvider);
   final db = ref.watch(databaseProvider);
   final bId = ref.watch(currentBusinessIdProvider);
   return db.productsDao.getLowStock(bId);
@@ -66,11 +82,12 @@ final customersStreamProvider = StreamProvider.autoDispose((ref) {
   return db.customersDao.watchAll(bId);
 });
 
-// Card Fee from Business Settings
-final cardFeeProvider = FutureProvider<double>((ref) async {
+// Card Fee from Business Settings (reactive to local/cloud updates)
+final cardFeeProvider = StreamProvider<double>((ref) {
   final db = ref.watch(databaseProvider);
-  final val = await db.businessDao.getSetting('card_fee_percentage');
-  return double.tryParse(val ?? '0') ?? 0.0;
+  return db.businessDao
+      .watchSetting('card_fee_percentage')
+      .map((val) => double.tryParse(val ?? '0') ?? 0.0);
 });
 
 // Tax Rate from Business
@@ -95,8 +112,15 @@ final businessProvider = StreamProvider.autoDispose((ref) {
   return db.businessDao.watchBusiness(bId);
 });
 
-// Total sales today
+// Dynamic currency formatter using active business currencySymbol
+final currencyFormatterProvider = Provider.autoDispose<NumberFormat>((ref) {
+  final symbol = ref.watch(businessProvider).valueOrNull?.currencySymbol ?? '\$';
+  return NumberFormat.currency(symbol: symbol, decimalDigits: 2);
+});
+
+// Total sales today (reactive to invoice stream updates)
 final salesTodayProvider = FutureProvider.autoDispose((ref) {
+  ref.watch(invoicesStreamProvider);
   final db = ref.watch(databaseProvider);
   final bId = ref.watch(currentBusinessIdProvider);
   final today = DateTime.now();
@@ -104,8 +128,9 @@ final salesTodayProvider = FutureProvider.autoDispose((ref) {
   return db.invoicesDao.getTotalSales(bId, from: startOfDay);
 });
 
-// Total sales this month
+// Total sales this month (reactive to invoice stream updates)
 final salesMonthProvider = FutureProvider.autoDispose((ref) {
+  ref.watch(invoicesStreamProvider);
   final db = ref.watch(databaseProvider);
   final bId = ref.watch(currentBusinessIdProvider);
   final today = DateTime.now();
@@ -126,14 +151,15 @@ final ncfSequencesProvider = StreamProvider.autoDispose((ref) {
   return db.ncfDao.watchAll(bId);
 });
 
-// Total Accounts Receivable
+// Total Accounts Receivable (reactive to invoice stream updates)
 final totalReceivableProvider = FutureProvider.autoDispose((ref) async {
+  ref.watch(invoicesStreamProvider);
   final db = ref.watch(databaseProvider);
   final bId = ref.watch(currentBusinessIdProvider);
   final invoices = await db.invoicesDao.getAll(bId);
   return invoices
       .where((inv) => inv.status == 'issued')
-      .fold<double>(0, (sum, inv) => sum + inv.total);
+      .fold<double>(0, (acc, inv) => acc + inv.total);
 });
 
 // Balance per customer
@@ -142,7 +168,7 @@ final customerBalanceProvider = FutureProvider.family<double, String>((ref, cust
   final invoices = await db.invoicesDao.getByCustomer(customerId);
   final issuedInvoices = invoices.where((inv) => inv.status == 'issued' || inv.paymentMethod == 'credit').toList();
   
-  double totalDebt = issuedInvoices.fold(0, (sum, inv) => sum + inv.total);
+  double totalDebt = issuedInvoices.fold(0, (acc, inv) => acc + inv.total);
   
   // Fetch all payments for these invoices
   double totalPaid = 0;
@@ -159,7 +185,7 @@ final totalPayableProvider = StreamProvider.autoDispose((ref) {
   final db = ref.watch(databaseProvider);
   final bId = ref.watch(currentBusinessIdProvider);
   return db.expensesDao.watchAllByBusiness(bId).map((expenses) => 
-    expenses.where((e) => e.status == 'pending').fold<double>(0, (sum, e) => sum + e.amount)
+    expenses.where((e) => e.status == 'pending').fold<double>(0, (acc, e) => acc + e.amount)
   );
 });
 

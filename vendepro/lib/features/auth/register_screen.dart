@@ -95,11 +95,15 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
         ),
       ),
       backgroundColor: AppColors.darkBg,
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
             const SizedBox(height: 20),
             Text(
               'Crea tu cuenta',
@@ -188,6 +192,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
             ).animate().fadeIn(delay: 300.ms).slideY(begin: 0.1, end: 0),
             const SizedBox(height: 40),
           ],
+              ),
+            ),
+          ),
         ),
       ),
     );

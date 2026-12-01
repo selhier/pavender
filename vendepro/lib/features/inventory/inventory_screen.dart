@@ -12,7 +12,7 @@ import 'package:uuid/uuid.dart';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:csv/csv.dart';
-import 'package:excel/excel.dart';
+import 'package:excel/excel.dart' hide Border;
 import 'package:share_plus/share_plus.dart';
 
 class InventoryScreen extends ConsumerStatefulWidget {
@@ -26,6 +26,7 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen>
     with SingleTickerProviderStateMixin {
   final _searchController = TextEditingController();
   String _search = '';
+  String? _selectedCategoryId;
   late TabController _tabController;
 
   @override
@@ -44,6 +45,8 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen>
   @override
   Widget build(BuildContext context) {
     final productsAsync = ref.watch(productsStreamProvider);
+    final categories = ref.watch(categoriesStreamProvider).value ?? [];
+    final categoryNamesById = {for (final c in categories) c.id: '${c.icon} ${c.name}'};
 
     return Scaffold(
       appBar: AppBar(
@@ -91,13 +94,42 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen>
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
             child: AppSearchBar(
               hint: 'Buscar producto, código...',
               controller: _searchController,
               onChanged: (v) => setState(() => _search = v),
             ),
           ),
+          if (categories.isNotEmpty)
+            SizedBox(
+              height: 44,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: FilterChip(
+                      label: const Text('Todas'),
+                      selected: _selectedCategoryId == null,
+                      onSelected: (_) => setState(() => _selectedCategoryId = null),
+                    ),
+                  ),
+                  ...categories.map((c) => Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: FilterChip(
+                          label: Text('${c.icon} ${c.name}'),
+                          selected: _selectedCategoryId == c.id,
+                          onSelected: (selected) => setState(() {
+                            _selectedCategoryId = selected ? c.id : null;
+                          }),
+                        ),
+                      )),
+                ],
+              ),
+            ),
+          const SizedBox(height: 8),
           Expanded(
             child: TabBarView(
               controller: _tabController,
@@ -112,22 +144,34 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen>
                   ),
                   error: (e, _) => Center(child: Text('Error: $e')),
                   data: (products) {
-                    final filtered = _search.isEmpty
-                        ? products
-                        : products.where((p) {
-                            final q = _search.toLowerCase();
-                            return p.name.toLowerCase().contains(q) ||
-                                (p.sku?.toLowerCase().contains(q) ?? false);
-                          }).toList();
+                    final filtered = products.where((p) {
+                      final matchesCat = _selectedCategoryId == null ||
+                          p.categoryId == _selectedCategoryId;
+                      if (!matchesCat) return false;
+                      if (_search.isEmpty) return true;
+                      final q = _search.toLowerCase();
+                      return p.name.toLowerCase().contains(q) ||
+                          (p.sku?.toLowerCase().contains(q) ?? false);
+                    }).toList();
 
                     if (filtered.isEmpty) {
                       return IllustrationEmptyState(
                         primaryIcon: Icons.inventory_2_rounded,
                         secondaryIcon: Icons.add_box_rounded,
                         title: 'Sin productos',
-                        subtitle: 'Agrega tu primer producto al inventario y comienza a vender.',
-                        actionLabel: 'Agregar Producto',
-                        onAction: () => context.push('/inventory/new'),
+                        subtitle: _selectedCategoryId != null
+                            ? 'No hay productos en esta categoría.'
+                            : 'Agrega tu primer producto al inventario y comienza a vender.',
+                        actionLabel: _selectedCategoryId != null
+                            ? 'Ver Todos'
+                            : 'Agregar Producto',
+                        onAction: () {
+                          if (_selectedCategoryId != null) {
+                            setState(() => _selectedCategoryId = null);
+                          } else {
+                            context.push('/inventory/new');
+                          }
+                        },
                       );
                     }
 
@@ -139,7 +183,13 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen>
                           const SizedBox(height: 8),
                       itemBuilder: (context, i) {
                         final p = filtered[i];
-                        return _ProductCard(product: p, index: i)
+                        return _ProductCard(
+                          product: p,
+                          index: i,
+                          categoryLabel: p.categoryId != null
+                              ? categoryNamesById[p.categoryId]
+                              : null,
+                        )
                             .animate(delay: (i * 40).ms)
                             .fadeIn()
                             .slideX(begin: 0.1);
@@ -147,8 +197,16 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen>
                     );
                   },
                 ),
-                // Categories tab (simple placeholder)
-                _CategoriesList(),
+                // Categories tab
+                _CategoriesList(
+                  search: _search,
+                  onSelectCategory: (catId) {
+                    setState(() => _selectedCategoryId = catId);
+                    _tabController.animateTo(0);
+                  },
+                  onEditCategory: (cat) =>
+                      _showCategoryDialog(context, existing: cat),
+                ),
               ],
             ),
           ),
@@ -168,45 +226,92 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen>
     );
   }
 
-  void _showCategoryDialog(BuildContext context) {
-    final ctrl = TextEditingController();
+  void _showCategoryDialog(BuildContext context, {Category? existing}) {
+    final isEdit = existing != null;
+    final ctrl = TextEditingController(text: existing?.name ?? '');
+    const icons = ['📦', '🏷️', '🍔', '🥤', '💻', '👕', '🔧', '🧴', '📚', '⚡'];
+    String selectedIcon = existing?.icon ?? '🏷️';
+
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Nueva Categoría'),
-        content: TextField(
-          controller: ctrl,
-          decoration: const InputDecoration(
-            labelText: 'Nombre de categoría',
-            hintText: 'Ej. Postres',
-          ),
-          autofocus: true,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              if (ctrl.text.trim().isEmpty) return;
-              final db = ref.read(databaseProvider);
-              final bId = ref.read(currentBusinessIdProvider);
-              final uuid = DateTime.now().millisecondsSinceEpoch.toString();
-              await db.into(db.categories).insert(
-                CategoriesCompanion.insert(
-                  id: uuid,
-                  name: ctrl.text.trim(),
-                  businessId: bId,
-                  icon: const drift.Value('🏷️'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(isEdit ? 'Editar Categoría' : 'Nueva Categoría'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: ctrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nombre de categoría',
+                    hintText: 'Ej. Postres',
+                  ),
+                  autofocus: true,
                 ),
-              );
-              if (ctx.mounted) Navigator.pop(ctx);
-              if (mounted) setState(() {});
-            },
-            child: const Text('Crear', style: TextStyle(color: Colors.white)),
+                const SizedBox(height: 16),
+                const Text('Ícono',
+                    style: TextStyle(fontSize: 12, color: Colors.grey)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: icons.map((icon) {
+                    final selected = icon == selectedIcon;
+                    return GestureDetector(
+                      onTap: () => setDialogState(() => selectedIcon = icon),
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? AppColors.primary.withValues(alpha: 0.2)
+                              : Colors.grey.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: selected
+                                ? AppColors.primary
+                                : Colors.transparent,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Text(icon, style: const TextStyle(fontSize: 20)),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                if (ctrl.text.trim().isEmpty) return;
+                final db = ref.read(databaseProvider);
+                final bId = ref.read(currentBusinessIdProvider);
+                final id = existing?.id ?? const Uuid().v4();
+                await db.productsDao.upsertCategory(
+                  CategoriesCompanion(
+                    id: drift.Value(id),
+                    name: drift.Value(ctrl.text.trim()),
+                    businessId: drift.Value(bId),
+                    icon: drift.Value(selectedIcon),
+                    updatedAt: drift.Value(DateTime.now()),
+                  ),
+                );
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: Text(
+                isEdit ? 'Guardar' : 'Crear',
+                style: const TextStyle(color: Colors.white),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -323,7 +428,12 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen>
 class _ProductCard extends StatelessWidget {
   final dynamic product;
   final int index;
-  const _ProductCard({required this.product, required this.index});
+  final String? categoryLabel;
+  const _ProductCard({
+    required this.product,
+    required this.index,
+    this.categoryLabel,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -394,7 +504,22 @@ class _ProductCard extends StatelessWidget {
                           const SizedBox(width: 6),
                           const Icon(Icons.warning_amber_rounded,
                               color: AppColors.warning, size: 14),
-                        ]
+                        ],
+                        if (categoryLabel != null) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              categoryLabel!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: AppColors.primary,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ],
@@ -427,33 +552,106 @@ class _ProductCard extends StatelessWidget {
 }
 
 class _CategoriesList extends ConsumerWidget {
+  final String search;
+  final ValueChanged<String> onSelectCategory;
+  final ValueChanged<Category> onEditCategory;
+
+  const _CategoriesList({
+    required this.search,
+    required this.onSelectCategory,
+    required this.onEditCategory,
+  });
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final db = ref.watch(databaseProvider);
-    final bId = ref.watch(currentBusinessIdProvider);
+    final catsAsync = ref.watch(categoriesStreamProvider);
+    final products = ref.watch(productsStreamProvider).value ?? [];
 
-    return FutureBuilder(
-      future: db.productsDao.getCategories(bId),
-      builder: (context, snap) {
-        if (!snap.hasData) {
+    return catsAsync.when(
+      loading: () => const Center(
+          child: CircularProgressIndicator(color: AppColors.primary)),
+      error: (e, _) => Center(child: Text('Error: $e')),
+      data: (cats) {
+        final filtered = search.isEmpty
+            ? cats
+            : cats
+                .where((c) => c.name.toLowerCase().contains(search.toLowerCase()))
+                .toList();
+
+        if (filtered.isEmpty) {
           return const Center(
-              child: CircularProgressIndicator(color: AppColors.primary));
+            child: Text(
+              'No hay categorías registradas',
+              style: TextStyle(color: Colors.grey),
+            ),
+          );
         }
-        final cats = snap.data!;
+
         return ListView.builder(
           padding: const EdgeInsets.all(16),
-          itemCount: cats.length,
-          itemBuilder: (_, i) => Card(
-            margin: const EdgeInsets.only(bottom: 8),
-            child: ListTile(
-              leading: Text(cats[i].icon,
-                  style: const TextStyle(fontSize: 24)),
-              title: Text(cats[i].name,
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
-              trailing:
-                  const Icon(Icons.arrow_forward_ios_rounded, size: 14),
-            ),
-          ),
+          itemCount: filtered.length,
+          itemBuilder: (_, i) {
+            final cat = filtered[i];
+            final count =
+                products.where((p) => p.categoryId == cat.id).length;
+
+            return Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: Text(cat.icon, style: const TextStyle(fontSize: 24)),
+                title: Text(cat.name,
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text('$count producto(s)',
+                    style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Editar categoría',
+                      icon: const Icon(Icons.edit_rounded, size: 20),
+                      onPressed: () => onEditCategory(cat),
+                    ),
+                    IconButton(
+                      tooltip: 'Eliminar categoría',
+                      icon: const Icon(Icons.delete_outline_rounded,
+                          color: AppColors.error, size: 20),
+                      onPressed: () async {
+                        final confirm = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('¿Eliminar categoría?'),
+                            content: Text(
+                              'Se eliminará "${cat.name}". Los productos asignados quedarán sin categoría.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: const Text('Cancelar'),
+                              ),
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: const Text(
+                                  'Eliminar',
+                                  style: TextStyle(color: AppColors.error),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (confirm == true) {
+                          await ref
+                              .read(databaseProvider)
+                              .productsDao
+                              .deleteCategory(cat.id);
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                onTap: () => onSelectCategory(cat.id),
+              ),
+            );
+          },
         );
       },
     );

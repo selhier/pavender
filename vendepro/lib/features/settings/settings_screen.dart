@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:flutter/foundation.dart';
@@ -79,7 +81,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         updatedAt: drift.Value(DateTime.now()),
       ));
       
-      await db.businessDao.setSetting('card_fee_percentage', _cardFeeCtrl.text.trim().isEmpty ? '0' : _cardFeeCtrl.text.trim());
+      await db.businessDao.setSetting(
+        'card_fee_percentage',
+        _cardFeeCtrl.text.trim().isEmpty ? '0' : _cardFeeCtrl.text.trim(),
+        businessId: bId,
+      );
       
       // Invalidate the provider so fresh invoices pick it up immediately
       ref.invalidate(cardFeeProvider);
@@ -106,67 +112,90 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       imageQuality: 80,
     );
 
-    if (image != null) {
-      final bytes = await image.readAsBytes();
+    if (image == null) return;
+
+    final bytes = await image.readAsBytes();
+    String logoValue = base64Encode(bytes);
+
+    final fbUser = FirebaseAuth.instance.currentUser;
+    if (fbUser != null) {
+      setState(() => _isLoading = true);
+      try {
+        final bId = ref.read(currentBusinessIdProvider);
+        final storageRef = FirebaseStorage.instance
+            .ref('businesses/$bId/logo_${DateTime.now().millisecondsSinceEpoch}.jpg');
+        await storageRef.putData(
+          bytes,
+          SettableMetadata(contentType: 'image/jpeg'),
+        );
+        logoValue = await storageRef.getDownloadURL();
+      } catch (_) {
+        // Fallback cleanly to base64 if offline or Storage rules/CORS block upload
+      } finally {
+        if (mounted) setState(() => _isLoading = false);
+      }
+    }
+
+    if (mounted) {
       setState(() {
-        _logoBase64 = base64Encode(bytes);
+        _logoBase64 = logoValue;
       });
     }
   }
 
-  void _onAdminTap() {
+  Future<void> _onAdminTap() async {
     _logoTapCount++;
     if (_logoTapCount >= 7) {
       _logoTapCount = 0;
-      _showAdminDialog();
+      final allowed = await ref.read(isPlatformAdminProvider.future);
+      if (!mounted) return;
+      if (allowed) {
+        context.push('/platform-admin');
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Acceso restringido: requiere cuenta de administrador de plataforma'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
     }
   }
 
-  void _showAdminDialog() {
-    final pwCtrl = TextEditingController();
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        title: const Text('Acceso de Plataforma'),
-        content: TextField(
-          controller: pwCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'Contraseña de acceso',
-            hintText: 'Ingresa tu clave',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancelar'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              // Password stored as hash in real prod; simple check for now
-              if (pwCtrl.text == 'vendepro2025admin') {
-                Navigator.pop(context);
-                Navigator.pushNamed(context, '/platform-admin');
-              } else {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Contraseña incorrecta'),
-                    backgroundColor: AppColors.error,
-                  ),
-                );
-              }
-            },
-            child: const Text('Entrar'),
-          ),
-        ],
-      ),
-    );
+  ImageProvider? _resolveLogoImage(String? logoPath) {
+    if (logoPath == null || logoPath.trim().isEmpty) return null;
+    final trimmed = logoPath.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return NetworkImage(trimmed);
+    }
+    try {
+      final cleaned = trimmed.contains('base64,') ? trimmed.split('base64,').last : trimmed;
+      return MemoryImage(base64Decode(cleaned));
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(businessProvider, (prev, next) {
+      final b = next.valueOrNull;
+      if (b != null && mounted && !_isLoading) {
+        setState(() {
+          _nameCtrl.text = b.name;
+          _addressCtrl.text = b.address ?? '';
+          _phoneCtrl.text = b.phone ?? '';
+          _emailCtrl.text = b.email ?? '';
+          _taxCtrl.text = b.taxRate.toString();
+          _currency = b.currency;
+          _currencySymbol = b.currencySymbol;
+          _logoBase64 = b.logoPath;
+        });
+      }
+    });
+
     final isDark = ref.watch(themeModeProvider);
+    final logoImage = _resolveLogoImage(_logoBase64);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Ajustes')),
@@ -191,14 +220,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             color: AppColors.primary.withValues(alpha: 0.1),
                             shape: BoxShape.circle,
                             border: Border.all(color: AppColors.primary, width: 2),
-                            image: _logoBase64 != null
+                            image: logoImage != null
                                 ? DecorationImage(
-                                    image: MemoryImage(base64Decode(_logoBase64!)),
+                                    image: logoImage,
                                     fit: BoxFit.cover,
                                   )
                                 : null,
                           ),
-                          child: _logoBase64 == null
+                          child: logoImage == null
                               ? const Icon(Icons.storefront_rounded,
                                   color: AppColors.primary, size: 48)
                               : null,
@@ -432,6 +461,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _phoneCtrl.dispose();
     _emailCtrl.dispose();
     _taxCtrl.dispose();
+    _cardFeeCtrl.dispose();
     super.dispose();
   }
 }

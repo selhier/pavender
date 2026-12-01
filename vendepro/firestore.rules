@@ -1,0 +1,43 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isPlatformAdmin() {
+      return isSignedIn() &&
+        !isAnonymous() &&
+        (
+          request.auth.token.platformAdmin == true ||
+          request.auth.token.superAdmin == true ||
+          exists(/databases/$(database)/documents/platform_admins/$(request.auth.uid))
+        );
+    }
+
+    function isAnonymous() {
+      return request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function isBusinessOwner(businessId) {
+      return isSignedIn() && !isAnonymous() && request.auth.uid == businessId;
+    }
+
+    // Solo el propietario del negocio (o super-admin) puede leer/escribir su tenant.
+    // Nota: los cajeros locales que usen signInAnonymously() deben migrarse a cuentas
+    // Firebase Auth o Custom Tokens con claim `businessId` antes de activar estas reglas en producción.
+    match /businesses/{businessId} {
+      allow read, write: if isBusinessOwner(businessId) || isPlatformAdmin();
+
+      match /{document=**} {
+        allow read, write: if isBusinessOwner(businessId) || isPlatformAdmin();
+      }
+    }
+
+    match /platform_admins/{uid} {
+      allow read: if isSignedIn() && !isAnonymous() && request.auth.uid == uid;
+      allow write: if false;
+    }
+  }
+}

@@ -97,121 +97,137 @@ class _QuoteCreateScreenState extends ConsumerState<QuoteCreateScreen> {
   Widget build(BuildContext context) {
     final productsAsync = ref.watch(productsStreamProvider);
     final customersAsync = ref.watch(customersStreamProvider);
-    final currencyFmt = NumberFormat.currency(symbol: '\$', decimalDigits: 2);
+    final currencyFmt = ref.watch(currencyFormatterProvider);
+    final isMobile = MediaQuery.of(context).size.width < 768;
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Nueva Cotización')),
-      body: Row(
-        children: [
-          // Left: Product Selection
-          Expanded(
-            flex: 3,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: AppSearchBar(
-                    hint: 'Buscar producto...',
-                    onChanged: (v) { /* Implement search in providers if needed */ },
-                    suffixIcon: IconButton(
-                      icon: const Icon(Icons.qr_code_scanner_rounded, color: AppColors.primary),
-                      onPressed: () async {
-                        final products = productsAsync.value ?? [];
-                        var res = await SimpleBarcodeScanner.scanBarcode(
-                          context,
-                          barcodeAppBar: const BarcodeAppBar(
-                            appBarTitle: 'Escanear Producto',
-                            centerTitle: false,
-                            enableBackButton: true,
-                            backButtonIcon: Icon(Icons.arrow_back_ios),
-                          ),
-                          isShowFlashIcon: true,
-                          delayMillis: 500,
-                        );
-                        if (res is String && res != '-1') {
-                          final p = products.where((p) => p.sku == res).firstOrNull;
-                          if (p != null) {
-                            _addToCart(p);
-                          } else {
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('Producto no encontrado'), backgroundColor: AppColors.error),
-                              );
-                            }
-                          }
-                        }
-                      },
-                    ),
+    final productPanel = Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: AppSearchBar(
+            hint: 'Buscar producto...',
+            onChanged: (v) { /* Implement search in providers if needed */ },
+            suffixIcon: IconButton(
+              icon: const Icon(Icons.qr_code_scanner_rounded, color: AppColors.primary),
+              onPressed: () async {
+                final products = productsAsync.value ?? [];
+                var res = await SimpleBarcodeScanner.scanBarcode(
+                  context,
+                  barcodeAppBar: const BarcodeAppBar(
+                    appBarTitle: 'Escanear Producto',
+                    centerTitle: false,
+                    enableBackButton: true,
+                    backButtonIcon: Icon(Icons.arrow_back_ios),
                   ),
-                ),
-                Expanded(
-                  child: productsAsync.when(
-                    data: (products) => GridView.builder(
-                      padding: const EdgeInsets.all(16),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 2,
-                        childAspectRatio: 1.5,
-                        crossAxisSpacing: 12,
-                        mainAxisSpacing: 12,
-                      ),
-                      itemCount: products.length,
-                      itemBuilder: (context, i) {
-                        final p = products[i];
-                        return ProductGridCard(
-                          product: p,
-                          onTap: () => _addToCart(p),
-                        );
-                      },
-                    ),
-                    loading: () => const Center(child: CircularProgressIndicator()),
-                    error: (e, _) => Center(child: Text('Error: $e')),
-                  ),
-                ),
-              ],
+                  isShowFlashIcon: true,
+                  delayMillis: 500,
+                );
+                if (res is String && res != '-1') {
+                  final p = products.where((p) => p.sku == res).firstOrNull;
+                  if (p != null) {
+                    _addToCart(p);
+                  } else {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Producto no encontrado'), backgroundColor: AppColors.error),
+                      );
+                    }
+                  }
+                }
+              },
             ),
           ),
-          // Right: Cart & Summary
-          Expanded(
-            flex: 2,
-            child: Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardTheme.color,
-                border: Border(left: BorderSide(color: Theme.of(context).dividerColor)),
+        ),
+        Expanded(
+          child: productsAsync.when(
+            data: (products) => GridView.builder(
+              padding: const EdgeInsets.all(16),
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 220,
+                mainAxisExtent: 120,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 12,
               ),
-              child: Column(
-                children: [
-                  _CartHeader(
-                    selectedCustomer: _selectedCustomer,
-                    onSelectCustomer: (c) => setState(() => _selectedCustomer = c),
-                    customers: customersAsync.value ?? [],
-                  ),
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: _cart.length,
-                      itemBuilder: (context, i) {
-                        final item = _cart[i];
-                        return ListTile(
-                          title: Text(item.name),
-                          subtitle: Text('${item.quantity} x ${currencyFmt.format(item.unitPrice)}'),
-                          trailing: Text(currencyFmt.format(item.subtotal), style: const TextStyle(fontWeight: FontWeight.bold)),
-                          onLongPress: () => setState(() => _cart.removeAt(i)),
-                        );
-                      },
-                    ),
-                  ),
-                  _SummaryPanel(
-                    subtotal: _subtotal,
-                    tax: _taxAmount,
-                    total: _total,
-                    isSaving: _isSaving,
-                    onSave: _saveQuote,
-                  ),
-                ],
-              ),
+              itemCount: products.length,
+              itemBuilder: (context, i) {
+                final p = products[i];
+                return ProductGridCard(
+                  product: p,
+                  onTap: () => _addToCart(p),
+                );
+              },
             ),
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (e, _) => Center(child: Text('Error: $e')),
+          ),
+        ),
+      ],
+    );
+
+    final summaryCartPanel = Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardTheme.color,
+        border: Border(left: BorderSide(color: Theme.of(context).dividerColor)),
+      ),
+      child: Column(
+        children: [
+          _CartHeader(
+            selectedCustomer: _selectedCustomer,
+            onSelectCustomer: (c) => setState(() => _selectedCustomer = c),
+            customers: customersAsync.value ?? [],
+          ),
+          Expanded(
+            child: ListView.builder(
+              itemCount: _cart.length,
+              itemBuilder: (context, i) {
+                final item = _cart[i];
+                return ListTile(
+                  title: Text(item.name),
+                  subtitle: Text('${item.quantity} x ${currencyFmt.format(item.unitPrice)}'),
+                  trailing: Text(currencyFmt.format(item.subtotal), style: const TextStyle(fontWeight: FontWeight.bold)),
+                  onLongPress: () => setState(() => _cart.removeAt(i)),
+                );
+              },
+            ),
+          ),
+          _SummaryPanel(
+            subtotal: _subtotal,
+            tax: _taxAmount,
+            total: _total,
+            isSaving: _isSaving,
+            onSave: _saveQuote,
+            currencyFmt: currencyFmt,
           ),
         ],
       ),
+    );
+
+    return Scaffold(
+      endDrawer: isMobile ? Drawer(child: SafeArea(child: summaryCartPanel)) : null,
+      appBar: AppBar(
+        title: const Text('Nueva Cotización'),
+        actions: [
+          if (isMobile)
+            Builder(
+              builder: (ctx) => IconButton(
+                icon: Badge(
+                  label: Text('${_cart.length}'),
+                  isLabelVisible: _cart.isNotEmpty,
+                  child: const Icon(Icons.shopping_cart_outlined),
+                ),
+                onPressed: () => Scaffold.of(ctx).openEndDrawer(),
+              ),
+            ),
+        ],
+      ),
+      body: isMobile
+          ? productPanel
+          : Row(
+              children: [
+                Expanded(flex: 3, child: productPanel),
+                Expanded(flex: 2, child: summaryCartPanel),
+              ],
+            ),
     );
   }
 }
@@ -275,6 +291,7 @@ class _SummaryPanel extends StatelessWidget {
   final double total;
   final bool isSaving;
   final VoidCallback onSave;
+  final NumberFormat currencyFmt;
 
   const _SummaryPanel({
     required this.subtotal,
@@ -282,11 +299,11 @@ class _SummaryPanel extends StatelessWidget {
     required this.total,
     required this.isSaving,
     required this.onSave,
+    required this.currencyFmt,
   });
 
   @override
   Widget build(BuildContext context) {
-    final currencyFmt = NumberFormat.currency(symbol: '\$', decimalDigits: 2);
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(

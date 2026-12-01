@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:drift/drift.dart';
+import '../../utils/password_hasher.dart';
 import '../app_database.dart';
 import '../tables/tables.dart';
 
@@ -61,6 +62,12 @@ class ProductsDao extends DatabaseAccessor<AppDatabase> with _$ProductsDaoMixin 
   Future<List<Category>> getCategories(String businessId) =>
       (select(categories)..where((c) => c.businessId.equals(businessId))).get();
 
+  Stream<List<Category>> watchCategories(String businessId) =>
+      (select(categories)
+            ..where((c) => c.businessId.equals(businessId))
+            ..orderBy([(c) => OrderingTerm.asc(c.name)]))
+          .watch();
+
   Future<Category?> getCategoryById(String id) =>
       (select(categories)..where((c) => c.id.equals(id))).getSingleOrNull();
 
@@ -77,19 +84,82 @@ class ProductsDao extends DatabaseAccessor<AppDatabase> with _$ProductsDaoMixin 
     }
   }
 
+  Future<void> deleteCategory(String id, {bool syncToCloud = true}) async {
+    final existing = await getCategoryById(id);
+    await (update(products)..where((p) => p.categoryId.equals(id)))
+        .write(const ProductsCompanion(categoryId: Value(null)));
+    await (delete(categories)..where((c) => c.id.equals(id))).go();
+    if (syncToCloud && existing != null) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'cat_del_${id}_${DateTime.now().microsecondsSinceEpoch}',
+        entity: 'categories',
+        entityId: id,
+        operation: 'delete',
+        data: jsonEncode({'id': id, 'businessId': existing.businessId}),
+      ));
+    }
+  }
+
   Future<void> updateStock(String productId, int newStock) async {
+    final existing = await getById(productId);
+    final now = DateTime.now();
     await (update(products)..where((p) => p.id.equals(productId)))
           .write(ProductsCompanion(
         stock: Value(newStock),
-        updatedAt: Value(DateTime.now()),
+        updatedAt: Value(now),
       ));
     await db.syncDao.enqueue(SyncQueueCompanion.insert(
-      id: 'prod_stock_${productId}_${DateTime.now().millisecondsSinceEpoch}',
+      id: 'prod_stock_${productId}_${now.millisecondsSinceEpoch}',
       entity: 'products',
       entityId: productId,
       operation: 'update',
-      data: jsonEncode({'id': productId, 'stock': newStock, 'updatedAt': DateTime.now().toIso8601String()}),
+      data: jsonEncode({
+        'id': productId,
+        if (existing != null) 'businessId': existing.businessId,
+        'stock': newStock,
+        'updatedAt': now.toIso8601String(),
+      }),
     ));
+  }
+
+  /// Adjust stock by a relative delta (+ or -) and enqueue a Firestore atomic increment
+  Future<int> adjustStock(
+    String productId,
+    int delta, {
+    bool clampAtZero = true,
+  }) async {
+    final existing = await getById(productId);
+    if (existing == null) return 0;
+
+    final rawNext = existing.stock + delta;
+    final nextStock = clampAtZero && rawNext < 0 ? 0 : rawNext;
+    final actualDelta = nextStock - existing.stock;
+    final now = DateTime.now();
+
+    await (update(products)..where((p) => p.id.equals(productId))).write(
+      ProductsCompanion(
+        stock: Value(nextStock),
+        updatedAt: Value(now),
+      ),
+    );
+
+    if (actualDelta != 0) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'prod_delta_${productId}_${now.microsecondsSinceEpoch}',
+        entity: 'products',
+        entityId: productId,
+        operation: 'stock_delta',
+        data: jsonEncode({
+          'id': productId,
+          'businessId': existing.businessId,
+          'stockDelta': actualDelta,
+          'stock': nextStock,
+          'updatedAt': now.toIso8601String(),
+        }),
+      ));
+    }
+
+    return nextStock;
   }
 
   Stream<List<Product>> searchProducts(String businessId, String query) =>
@@ -119,15 +189,26 @@ class InvoicesDao extends DatabaseAccessor<AppDatabase>
       (select(invoices)..where((i) => i.id.equals(id))).getSingleOrNull();
 
   Future<String> insertInvoice(InvoicesCompanion invoice) async {
-    final id = await into(invoices).insertReturning(invoice).then((i) => i.id);
+    final now = DateTime.now();
+    final withDates = invoice.copyWith(
+      createdAt: invoice.createdAt.present ? invoice.createdAt : Value(now),
+      issuedAt: invoice.issuedAt.present ? invoice.issuedAt : Value(now),
+      updatedAt: invoice.updatedAt.present ? invoice.updatedAt : Value(now),
+    );
+    final row = await into(invoices).insertReturning(withDates);
+    final map = _mapCompanion(withDates)..['id'] = row.id;
+    map['createdAt'] = row.createdAt.toIso8601String();
+    map['issuedAt'] = row.issuedAt.toIso8601String();
+    map['updatedAt'] = row.updatedAt.toIso8601String();
+
     await db.syncDao.enqueue(SyncQueueCompanion.insert(
-      id: 'inv_${id}_${DateTime.now().millisecondsSinceEpoch}',
+      id: 'inv_${row.id}_${DateTime.now().millisecondsSinceEpoch}',
       entity: 'invoices',
-      entityId: id,
+      entityId: row.id,
       operation: 'insert',
-      data: jsonEncode(_mapCompanion(invoice)..['id'] = id),
+      data: jsonEncode(map),
     ));
-    return id;
+    return row.id;
   }
 
   Future<void> upsert(InvoicesCompanion invoice) async {
@@ -245,6 +326,20 @@ class CustomersDao extends DatabaseAccessor<AppDatabase>
                 c.businessId.equals(businessId) &
                 (c.name.like('%$query%') | c.phone.like('%$query%'))))
           .get();
+
+  Future<void> deleteCustomer(String id, {bool syncToCloud = true}) async {
+    final existing = await getById(id);
+    await (delete(customers)..where((c) => c.id.equals(id))).go();
+    if (syncToCloud && existing != null) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'cust_del_${id}_${DateTime.now().microsecondsSinceEpoch}',
+        entity: 'customers',
+        entityId: id,
+        operation: 'delete',
+        data: jsonEncode({'id': id, 'businessId': existing.businessId}),
+      ));
+    }
+  }
 }
 
 @DriftAccessor(tables: [SyncQueue])
@@ -309,9 +404,35 @@ class BusinessDao extends DatabaseAccessor<AppDatabase> with _$BusinessDaoMixin 
     return row?.value;
   }
 
-  Future<void> setSetting(String key, String value) =>
-      into(appSettings)
-          .insertOnConflictUpdate(AppSettingsCompanion.insert(key: key, value: value));
+  Stream<String?> watchSetting(String key) =>
+      (select(appSettings)..where((s) => s.key.equals(key)))
+          .watchSingleOrNull()
+          .map((row) => row?.value);
+
+  Future<void> setSetting(
+    String key,
+    String value, {
+    String? businessId,
+    bool syncToCloud = true,
+  }) async {
+    await into(appSettings)
+        .insertOnConflictUpdate(AppSettingsCompanion.insert(key: key, value: value));
+    if (syncToCloud && businessId != null && businessId.isNotEmpty) {
+      final now = DateTime.now();
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'setting_${key}_${now.microsecondsSinceEpoch}',
+        entity: 'app_settings',
+        entityId: key,
+        operation: 'upsert',
+        data: jsonEncode({
+          'key': key,
+          'value': value,
+          'businessId': businessId,
+          'updatedAt': now.toIso8601String(),
+        }),
+      ));
+    }
+  }
 }
 
 @DriftAccessor(tables: [Expenses])
@@ -399,8 +520,19 @@ class NcfDao extends DatabaseAccessor<AppDatabase> with _$NcfDaoMixin {
     }
   }
 
-  Future<void> deleteSequence(String id) =>
-      (delete(ncfSequences)..where((s) => s.id.equals(id))).go();
+  Future<void> deleteSequence(String id, {bool syncToCloud = true}) async {
+    final existing = await getById(id);
+    await (delete(ncfSequences)..where((s) => s.id.equals(id))).go();
+    if (syncToCloud && existing != null) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'ncf_del_${id}_${DateTime.now().microsecondsSinceEpoch}',
+        entity: 'ncf_sequences',
+        entityId: id,
+        operation: 'delete',
+        data: jsonEncode({'id': id, 'businessId': existing.businessId}),
+      ));
+    }
+  }
 
   Future<String?> getNextNCF(String businessId, String type) async {
     final seq = await (select(ncfSequences)
@@ -415,9 +547,33 @@ class NcfDao extends DatabaseAccessor<AppDatabase> with _$NcfDaoMixin {
     final nextVal = seq.lastUsed + 1;
     if (nextVal > seq.to) return null;
 
-    // Update last used
+    final now = DateTime.now();
+
+    // Update last used and updatedAt locally
     await (update(ncfSequences)..where((s) => s.id.equals(seq.id)))
-        .write(NcfSequencesCompanion(lastUsed: Value(nextVal)));
+        .write(NcfSequencesCompanion(
+      lastUsed: Value(nextVal),
+      updatedAt: Value(now),
+    ));
+
+    // Enqueue NCF sequence advance so other devices stay synchronized
+    await db.syncDao.enqueue(SyncQueueCompanion.insert(
+      id: 'ncf_next_${seq.id}_${now.microsecondsSinceEpoch}',
+      entity: 'ncf_sequences',
+      entityId: seq.id,
+      operation: 'upsert',
+      data: jsonEncode({
+        'id': seq.id,
+        'type': seq.type,
+        'prefix': seq.prefix,
+        'from': seq.from,
+        'to': seq.to,
+        'lastUsed': nextVal,
+        'businessId': seq.businessId,
+        'isActive': seq.isActive,
+        'updatedAt': now.toIso8601String(),
+      }),
+    ));
 
     // Warning if running low (less than 10 left)
     const int lowThreshold = 10;
@@ -492,7 +648,7 @@ class QuotesDao extends DatabaseAccessor<AppDatabase> with _$QuotesDaoMixin {
 
   Future<void> updateStatus(String id, String status) async {
     await (update(quotes)..where((q) => q.id.equals(id)))
-          .write(QuotesCompanion(status: Value(status)));
+          .write(QuotesCompanion(status: Value(status), updatedAt: Value(DateTime.now())));
     await db.syncDao.enqueue(SyncQueueCompanion.insert(
       id: 'quo_status_${id}_${DateTime.now().millisecondsSinceEpoch}',
       entity: 'quotes',
@@ -500,6 +656,21 @@ class QuotesDao extends DatabaseAccessor<AppDatabase> with _$QuotesDaoMixin {
       operation: 'update',
       data: jsonEncode({'id': id, 'status': status, 'updatedAt': DateTime.now().toIso8601String()}),
     ));
+  }
+
+  Future<void> deleteQuote(String id, {bool syncToCloud = true}) async {
+    final existing = await getById(id);
+    await (delete(quoteItems)..where((i) => i.quoteId.equals(id))).go();
+    await (delete(quotes)..where((q) => q.id.equals(id))).go();
+    if (syncToCloud && existing != null) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'quo_del_${id}_${DateTime.now().microsecondsSinceEpoch}',
+        entity: 'quotes',
+        entityId: id,
+        operation: 'delete',
+        data: jsonEncode({'id': id, 'businessId': existing.businessId}),
+      ));
+    }
   }
 }
 
@@ -528,30 +699,122 @@ class SuppliersDao extends DatabaseAccessor<AppDatabase> with _$SuppliersDaoMixi
 
   Future<Supplier?> getById(String id) =>
       (select(suppliers)..where((s) => s.id.equals(id))).getSingleOrNull();
+
+  Future<void> deleteSupplier(String id, {bool syncToCloud = true}) async {
+    final existing = await getById(id);
+    await (delete(suppliers)..where((s) => s.id.equals(id))).go();
+    if (syncToCloud && existing != null) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'sup_del_${id}_${DateTime.now().microsecondsSinceEpoch}',
+        entity: 'suppliers',
+        entityId: id,
+        operation: 'delete',
+        data: jsonEncode({'id': id, 'businessId': existing.businessId}),
+      ));
+    }
+  }
 }
 
 @DriftAccessor(tables: [AppUsers])
 class AuthDao extends DatabaseAccessor<AppDatabase> with _$AuthDaoMixin {
   AuthDao(super.db);
 
-  Future<AppUser?> login(String email, String passwordHash) =>
+  Stream<List<AppUser>> watchByBusiness(String businessId) =>
       (select(appUsers)
-            ..where((u) => u.email.equals(email) & u.passwordHash.equals(passwordHash)))
-          .getSingleOrNull();
+            ..where((u) => u.businessId.equals(businessId))
+            ..orderBy([(u) => OrderingTerm.asc(u.email)]))
+          .watch();
+
+  Future<AppUser?> getById(String id) =>
+      (select(appUsers)..where((u) => u.id.equals(id))).getSingleOrNull();
+
+  Future<AppUser?> login(String email, String password) async {
+    final user = await (select(appUsers)..where((u) => u.email.equals(email)))
+        .getSingleOrNull();
+    if (user == null) return null;
+    if (!PasswordHasher.verifyPassword(password, user.passwordHash)) {
+      return null;
+    }
+
+    // Transparently upgrade legacy plaintext local passwords to PBKDF2 hash
+    if (!PasswordHasher.isHashed(user.passwordHash)) {
+      final upgradedHash = PasswordHasher.hashPassword(password);
+      await (update(appUsers)..where((u) => u.id.equals(user.id)))
+          .write(AppUsersCompanion(passwordHash: Value(upgradedHash)));
+      return user.copyWith(passwordHash: upgradedHash);
+    }
+
+    return user;
+  }
 
   Future<void> upsert(AppUsersCompanion user) async {
     await into(appUsers).insertOnConflictUpdate(user);
   }
 
   Future<void> register(AppUsersCompanion user) async {
-    await into(appUsers).insert(user);
+    final rawSecret = user.passwordHash.present ? user.passwordHash.value : '';
+    final hashedSecret = PasswordHasher.isHashed(rawSecret)
+        ? rawSecret
+        : PasswordHasher.hashPassword(rawSecret);
+    final securedUser = user.copyWith(passwordHash: Value(hashedSecret));
+
+    await into(appUsers).insert(securedUser);
     await db.syncDao.enqueue(SyncQueueCompanion.insert(
-      id: 'user_${user.id.value}_${DateTime.now().millisecondsSinceEpoch}',
+      id: 'user_${securedUser.id.value}_${DateTime.now().millisecondsSinceEpoch}',
       entity: 'users',
-      entityId: user.id.value,
+      entityId: securedUser.id.value,
       operation: 'insert',
-      data: jsonEncode(_mapCompanion(user)),
+      data: jsonEncode(_mapCompanion(securedUser)),
     ));
+  }
+
+  Future<void> updateUser({
+    required String id,
+    required String email,
+    required String role,
+    required String businessId,
+    String? newPassword,
+    bool syncToCloud = true,
+  }) async {
+    final existing = await getById(id);
+    if (existing == null) return;
+
+    final nextHash = (newPassword != null && newPassword.trim().isNotEmpty)
+        ? PasswordHasher.hashPassword(newPassword.trim())
+        : existing.passwordHash;
+
+    final companion = AppUsersCompanion(
+      id: Value(id),
+      email: Value(email.trim()),
+      passwordHash: Value(nextHash),
+      role: Value(role),
+      businessId: Value(businessId),
+    );
+
+    await into(appUsers).insertOnConflictUpdate(companion);
+    if (syncToCloud) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'user_upd_${id}_${DateTime.now().microsecondsSinceEpoch}',
+        entity: 'users',
+        entityId: id,
+        operation: 'upsert',
+        data: jsonEncode(_mapCompanion(companion)..['updatedAt'] = DateTime.now().toIso8601String()),
+      ));
+    }
+  }
+
+  Future<void> deleteUser(String id, {bool syncToCloud = true}) async {
+    final existing = await getById(id);
+    await (delete(appUsers)..where((u) => u.id.equals(id))).go();
+    if (syncToCloud && existing != null) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'user_del_${id}_${DateTime.now().microsecondsSinceEpoch}',
+        entity: 'users',
+        entityId: id,
+        operation: 'delete',
+        data: jsonEncode({'id': id, 'businessId': existing.businessId}),
+      ));
+    }
   }
 }
 
@@ -635,10 +898,11 @@ class PurchaseOrdersDao extends DatabaseAccessor<AppDatabase> with _$PurchaseOrd
       final items = await getItems(orderId);
       for (final item in items) {
         if (item.productId != null) {
-          final p = await db.productsDao.getById(item.productId!);
-          if (p != null) {
-            await db.productsDao.updateStock(p.id, p.stock + item.quantity);
-          }
+          await db.productsDao.adjustStock(
+            item.productId!,
+            item.quantity,
+            clampAtZero: false,
+          );
         }
       }
       await updateStatus(orderId, 'received');

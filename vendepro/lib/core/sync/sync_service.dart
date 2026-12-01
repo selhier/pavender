@@ -13,10 +13,60 @@ class SyncService {
   final String _businessId;
   StreamSubscription? _connectivitySub;
   StreamSubscription? _queueSub;
+  final List<StreamSubscription> _snapshotSubs = [];
   Timer? _debounceTimer;
+  Timer? _pullDebounceTimer;
   bool _isSyncing = false;
+  bool _isPulling = false;
 
   SyncService(this._db, this._firestore, this._businessId);
+
+  void _scheduleRealtimePull() {
+    _pullDebounceTimer?.cancel();
+    _pullDebounceTimer = Timer(const Duration(milliseconds: 1200), () async {
+      if (_isSyncing || _isPulling) return;
+      if (await isOnline()) {
+        await pullFromCloud();
+      }
+    });
+  }
+
+  void _attachRealtimeListeners() {
+    if (_businessId == 'default_business') return;
+    final businessRef = _firestore.collection('businesses').doc(_businessId);
+
+    void watchStream(Stream<dynamic> stream) {
+      var skipInitial = true;
+      _snapshotSubs.add(
+        stream.listen(
+          (_) {
+            if (skipInitial) {
+              skipInitial = false;
+              return;
+            }
+            _scheduleRealtimePull();
+          },
+          onError: (e) {
+            debugPrint('[SyncService] Realtime listener error: $e');
+          },
+        ),
+      );
+    }
+
+    watchStream(businessRef.snapshots());
+    watchStream(businessRef.collection('products').snapshots());
+    watchStream(businessRef.collection('invoices').snapshots());
+    watchStream(businessRef.collection('ncf_sequences').snapshots());
+    watchStream(businessRef.collection('expenses').snapshots());
+    watchStream(businessRef.collection('app_settings').snapshots());
+    watchStream(businessRef.collection('customers').snapshots());
+    watchStream(businessRef.collection('quotes').snapshots());
+    watchStream(businessRef.collection('suppliers').snapshots());
+    watchStream(businessRef.collection('cash_sessions').snapshots());
+    watchStream(businessRef.collection('purchase_orders').snapshots());
+    watchStream(businessRef.collection('categories').snapshots());
+    watchStream(businessRef.collection('users').snapshots());
+  }
 
   void startListening() {
     // 1. Listen to connectivity changes: when internet returns, sync immediately
@@ -39,12 +89,23 @@ class SyncService {
         });
       }
     });
+
+    // 3. Subscribe to real-time Firestore changes and perform initial sync/pull
+    if (_businessId != 'default_business') {
+      _attachRealtimeListeners();
+      Future.microtask(() => syncPendingChanges());
+    }
   }
 
   void dispose() {
     _connectivitySub?.cancel();
     _queueSub?.cancel();
+    for (final sub in _snapshotSubs) {
+      sub.cancel();
+    }
+    _snapshotSubs.clear();
     _debounceTimer?.cancel();
+    _pullDebounceTimer?.cancel();
   }
 
   Future<bool> isOnline() async {
@@ -123,12 +184,26 @@ class SyncService {
                   .doc(parentId.toString())
                   .collection('purchase_order_items')
                   .doc(item.entityId);
+            } else if (item.entity == 'businesses') {
+              // Business configuration belongs directly on the business root document
+              ref = _firestore.collection('businesses').doc(item.entityId);
             } else {
               ref = businessDoc.collection(item.entity).doc(item.entityId);
             }
 
             if (item.operation == 'delete') {
               batch.delete(ref);
+            } else if (item.operation == 'stock_delta') {
+              final delta = (data['stockDelta'] as num?)?.toInt() ?? 0;
+              batch.set(
+                ref,
+                {
+                  'stock': FieldValue.increment(delta),
+                  'updatedAt': data['updatedAt'] ?? DateTime.now().toIso8601String(),
+                  'businessId': targetBusinessId,
+                },
+                SetOptions(merge: true),
+              );
             } else {
               // Ensure updatedAt timestamp is attached to Firestore document for version comparisons
               if (!data.containsKey('updatedAt') || data['updatedAt'] == null) {
@@ -190,6 +265,32 @@ class SyncService {
     }
   }
 
+  @visibleForTesting
+  static DateTime? parseDateTime(dynamic value) {
+    if (value == null) return null;
+    if (value is DateTime) return value;
+    if (value is Timestamp) return value.toDate();
+    if (value is int) {
+      if (value < 10000000000) {
+        return DateTime.fromMillisecondsSinceEpoch(value * 1000);
+      }
+      return DateTime.fromMillisecondsSinceEpoch(value);
+    }
+    if (value is String) {
+      if (value.startsWith('Timestamp(')) {
+        final match = RegExp(r'seconds=(\d+)').firstMatch(value);
+        if (match != null) {
+          final sec = int.tryParse(match.group(1)!);
+          if (sec != null) return DateTime.fromMillisecondsSinceEpoch(sec * 1000);
+        }
+      }
+      return DateTime.tryParse(value);
+    }
+    return null;
+  }
+
+  DateTime? _parseDateTime(dynamic value) => parseDateTime(value);
+
   /// Pull latest data from Firestore and update local DB.
   /// Compares local offline versions with cloud versions:
   /// - If local has pending offline modifications -> Local wins (don't overwrite).
@@ -197,6 +298,8 @@ class SyncService {
   /// - If cloud updatedAt > local updatedAt -> Cloud wins (update local SQLite).
   /// - If new in cloud -> Insert into local SQLite.
   Future<void> pullFromCloud() async {
+    if (_isPulling) return;
+    _isPulling = true;
     try {
       if (!await isOnline()) return;
 
@@ -215,39 +318,68 @@ class SyncService {
       final pendingNcf = await _db.syncDao.getPendingEntityIds('ncf_sequences');
       final pendingSessions = await _db.syncDao.getPendingEntityIds('cash_sessions');
       final pendingPOs = await _db.syncDao.getPendingEntityIds('purchase_orders');
+      final pendingUsers = await _db.syncDao.getPendingEntityIds('users');
 
-      // 0. Pull Business info
-      final businessDocSnap = await businessRef.get();
-      if (businessDocSnap.exists) {
-        final data = businessDocSnap.data()!;
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
+      // 0. Pull Business info (with fallback and self-heal)
+      var businessDocSnap = await businessRef.get();
+      Map<String, dynamic>? data = businessDocSnap.exists ? businessDocSnap.data() : null;
+      final rootName = data?['name']?.toString().trim() ?? '';
+      final rootHasLogo = (data?['logoPath'] ?? data?['logo_path'])?.toString().isNotEmpty ?? false;
+
+      if (data == null || rootName.isEmpty || (rootName == 'Mi Negocio' && !rootHasLogo)) {
+        // Fallback: check if previously saved in subcollection businesses/{businessId}/businesses/{businessId}
+        try {
+          final subSnap = await businessRef.collection('businesses').doc(businessId).get();
+          if (subSnap.exists && subSnap.data() != null) {
+            final subData = subSnap.data()!;
+            final subName = subData['name']?.toString().trim() ?? '';
+            final subHasLogo = (subData['logoPath'] ?? subData['logo_path'])?.toString().isNotEmpty ?? false;
+            if (data == null || (subName.isNotEmpty && subName != 'Mi Negocio') || subHasLogo) {
+              data = {...?data, ...subData};
+              // Self-heal: copy to root doc so next time it is directly accessible
+              await businessRef.set(data, SetOptions(merge: true));
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (data != null) {
+        final cloudUpdated = _parseDateTime(data['updatedAt'] ?? data['updated_at']) ??
             DateTime.fromMillisecondsSinceEpoch(0);
         final localBiz = await _db.businessDao.getBusiness(businessId);
 
-        if (localBiz == null || cloudUpdated.isAfter(localBiz.updatedAt)) {
+        // Update if local doesn't exist, local has default name, or cloud has real data/newer timestamp
+        final shouldUpdate = localBiz == null ||
+            localBiz.name == 'Mi Negocio' ||
+            (data['name'] != null && data['name'] != 'Mi Negocio') ||
+            (data['logoPath'] != null || data['logo_path'] != null) ||
+            cloudUpdated.isAfter(localBiz.updatedAt);
+
+        if (shouldUpdate) {
           await _db.businessDao.upsert(BusinessesCompanion(
             id: drift.Value(businessId),
-            name: drift.Value(data['name'] ?? ''),
-            logoPath: drift.Value(data['logoPath']),
-            currency: drift.Value(data['currency'] ?? 'USD'),
-            currencySymbol: drift.Value(data['currencySymbol'] ?? '\$'),
-            taxRate: drift.Value((data['taxRate'] ?? 0.0).toDouble()),
-            commissionRate: drift.Value((data['commissionRate'] ?? 5.0).toDouble()),
-            address: drift.Value(data['address']),
-            phone: drift.Value(data['phone']),
-            email: drift.Value(data['email']),
-            updatedAt: drift.Value(cloudUpdated),
+            name: drift.Value(data['name'] ?? localBiz?.name ?? 'Mi Negocio'),
+            logoPath: drift.Value(data['logoPath'] ?? data['logo_path'] ?? localBiz?.logoPath),
+            currency: drift.Value(data['currency'] ?? localBiz?.currency ?? 'USD'),
+            currencySymbol: drift.Value(data['currencySymbol'] ?? localBiz?.currencySymbol ?? '\$'),
+            taxRate: drift.Value((data['taxRate'] ?? localBiz?.taxRate ?? 0.0).toDouble()),
+            commissionRate: drift.Value((data['commissionRate'] ?? localBiz?.commissionRate ?? 5.0).toDouble()),
+            address: drift.Value(data['address'] ?? localBiz?.address),
+            phone: drift.Value(data['phone'] ?? localBiz?.phone),
+            email: drift.Value(data['email'] ?? localBiz?.email),
+            updatedAt: drift.Value(cloudUpdated.isAfter(DateTime.fromMillisecondsSinceEpoch(0)) ? cloudUpdated : DateTime.now()),
           ), syncToCloud: false);
         }
       }
 
-      // 0b. Pull Categories (with version comparison)
+      // 0b. Pull Categories (with version comparison & delete sync)
       final categoriesSnap = await businessRef.collection('categories').get();
+      final cloudCategoryIds = <String>{};
       for (final doc in categoriesSnap.docs) {
+        cloudCategoryIds.add(doc.id);
         final data = doc.data();
         final localCat = await _db.productsDao.getCategoryById(doc.id);
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
-            DateTime.tryParse(data['createdAt']?.toString() ?? '') ??
+        final cloudUpdated = _parseDateTime(data['updatedAt'] ?? data['createdAt']) ??
             DateTime.fromMillisecondsSinceEpoch(0);
         final isPending = pendingCategories.contains(doc.id);
 
@@ -267,13 +399,20 @@ class SyncService {
           updatedAt: drift.Value(cloudUpdated),
         ));
       }
+      final localCategories = await _db.productsDao.getCategories(businessId);
+      for (final local in localCategories) {
+        if (!cloudCategoryIds.contains(local.id) &&
+            !pendingCategories.contains(local.id)) {
+          await _db.productsDao.deleteCategory(local.id, syncToCloud: false);
+        }
+      }
 
       // 1. Pull Products (Core Inventory with Version & Conflict Comparison)
       final productsSnap = await businessRef.collection('products').get();
       for (final doc in productsSnap.docs) {
         final data = doc.data();
         final localProduct = await _db.productsDao.getById(doc.id);
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
+        final cloudUpdated = _parseDateTime(data['updatedAt']) ??
             DateTime.fromMillisecondsSinceEpoch(0);
         final isPending = pendingProducts.contains(doc.id);
 
@@ -328,12 +467,14 @@ class SyncService {
         ), syncToCloud: false);
       }
 
-      // 2. Pull Customers (with version comparison)
+      // 2. Pull Customers (with version comparison & delete sync)
       final customersSnap = await businessRef.collection('customers').get();
+      final cloudCustomerIds = <String>{};
       for (final doc in customersSnap.docs) {
+        cloudCustomerIds.add(doc.id);
         final data = doc.data();
         final localCustomer = await _db.customersDao.getById(doc.id);
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
+        final cloudUpdated = _parseDateTime(data['updatedAt']) ??
             DateTime.fromMillisecondsSinceEpoch(0);
         final isPending = pendingCustomers.contains(doc.id);
 
@@ -354,13 +495,24 @@ class SyncService {
           updatedAt: drift.Value(cloudUpdated),
         ), syncToCloud: false);
       }
+      final localCustomers = await (_db.select(_db.customers)
+            ..where((c) => c.businessId.equals(businessId)))
+          .get();
+      for (final local in localCustomers) {
+        if (!cloudCustomerIds.contains(local.id) &&
+            !pendingCustomers.contains(local.id)) {
+          await _db.customersDao.deleteCustomer(local.id, syncToCloud: false);
+        }
+      }
 
-      // 3. Pull Suppliers (with version comparison)
+      // 3. Pull Suppliers (with version comparison & delete sync)
       final suppliersSnap = await businessRef.collection('suppliers').get();
+      final cloudSupplierIds = <String>{};
       for (final doc in suppliersSnap.docs) {
+        cloudSupplierIds.add(doc.id);
         final data = doc.data();
         final localSupplier = await _db.suppliersDao.getById(doc.id);
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
+        final cloudUpdated = _parseDateTime(data['updatedAt']) ??
             DateTime.fromMillisecondsSinceEpoch(0);
         final isPending = pendingSuppliers.contains(doc.id);
 
@@ -381,19 +533,60 @@ class SyncService {
           updatedAt: drift.Value(cloudUpdated),
         ), syncToCloud: false);
       }
+      final localSuppliers = await (_db.select(_db.suppliers)
+            ..where((s) => s.businessId.equals(businessId)))
+          .get();
+      for (final local in localSuppliers) {
+        if (!cloudSupplierIds.contains(local.id) &&
+            !pendingSuppliers.contains(local.id)) {
+          await _db.suppliersDao.deleteSupplier(local.id, syncToCloud: false);
+        }
+      }
 
-      // 4. Pull Invoices (with version comparison)
+      // 4. Pull Invoices (with version comparison & date preservation)
       final invoicesSnap = await businessRef.collection('invoices').get();
       for (final doc in invoicesSnap.docs) {
         final data = doc.data();
         final localInv = await _db.invoicesDao.getById(doc.id);
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
-            DateTime.tryParse(data['createdAt']?.toString() ?? '') ??
-            DateTime.fromMillisecondsSinceEpoch(0);
+        
+        final cloudCreated = _parseDateTime(
+          data['createdAt'] ??
+          data['created_at'] ??
+          data['issuedAt'] ??
+          data['issued_at'] ??
+          data['date'] ??
+          data['timestamp']
+        );
+
+        final cloudUpdated = _parseDateTime(
+          data['updatedAt'] ??
+          data['updated_at']
+        ) ?? cloudCreated ?? DateTime.fromMillisecondsSinceEpoch(0);
 
         if (localInv != null && localInv.updatedAt.isAfter(cloudUpdated)) {
           continue; // Local invoice is newer
         }
+
+        // CRITICAL DATE PRESERVATION:
+        // 1. If cloud has explicit createdAt, use it.
+        // 2. If cloud has no createdAt, KEEP localInv.createdAt if available!
+        // 3. If new from cloud without date, use cloudUpdated if non-zero.
+        // NEVER default an invoice to DateTime.now() because that falsely reports it as sold today!
+        DateTime finalCreatedAt;
+        if (cloudCreated != null) {
+          finalCreatedAt = cloudCreated;
+        } else if (localInv != null) {
+          finalCreatedAt = localInv.createdAt;
+        } else if (cloudUpdated.isAfter(DateTime.fromMillisecondsSinceEpoch(0))) {
+          finalCreatedAt = cloudUpdated;
+        } else {
+          // Fallback to a past date so it doesn't inflate today's sales
+          finalCreatedAt = DateTime.now().subtract(const Duration(days: 30));
+        }
+
+        final finalIssuedAt = _parseDateTime(data['issuedAt'] ?? data['issued_at']) ??
+            localInv?.issuedAt ??
+            finalCreatedAt;
 
         await _db.invoicesDao.upsert(InvoicesCompanion(
           id: drift.Value(doc.id),
@@ -409,7 +602,8 @@ class SyncService {
           currency: drift.Value(data['currency'] ?? 'DOP'),
           exchangeRate: drift.Value((data['exchangeRate'] ?? 1.0).toDouble()),
           businessId: drift.Value(businessId),
-          createdAt: drift.Value(DateTime.tryParse(data['createdAt']?.toString() ?? '') ?? DateTime.now()),
+          createdAt: drift.Value(finalCreatedAt),
+          issuedAt: drift.Value(finalIssuedAt),
           updatedAt: drift.Value(cloudUpdated),
           synced: const drift.Value(true),
         ));
@@ -431,13 +625,16 @@ class SyncService {
         }
       }
 
-      // 5. Pull Expenses (with version comparison)
+      // 5. Pull Expenses (with version comparison, date preservation & deletion sync)
       final expensesSnap = await businessRef.collection('expenses').get();
+      final cloudExpenseIds = <String>{};
       for (final doc in expensesSnap.docs) {
+        cloudExpenseIds.add(doc.id);
         final data = doc.data();
         final localExp = await _db.expensesDao.getById(doc.id);
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
-            DateTime.tryParse(data['date']?.toString() ?? '') ??
+        final cloudDate = _parseDateTime(data['date'] ?? data['createdAt'] ?? data['created_at']);
+        final cloudUpdated = _parseDateTime(data['updatedAt'] ?? data['updated_at']) ??
+            cloudDate ??
             DateTime.fromMillisecondsSinceEpoch(0);
         final isPending = pendingExpenses.contains(doc.id);
 
@@ -447,26 +644,41 @@ class SyncService {
           }
         }
 
+        final finalExpDate = cloudDate ?? localExp?.date ?? DateTime.now();
+
         await _db.expensesDao.upsert(ExpensesCompanion(
           id: drift.Value(doc.id),
           amount: drift.Value((data['amount'] ?? 0).toDouble()),
           description: drift.Value(data['description'] ?? ''),
           category: drift.Value(data['category'] ?? ''),
-          date: drift.Value(DateTime.tryParse(data['date']?.toString() ?? '') ?? DateTime.now()),
+          date: drift.Value(finalExpDate),
           businessId: drift.Value(businessId),
           status: drift.Value(data['status'] ?? 'paid'),
           synced: const drift.Value(true),
           updatedAt: drift.Value(cloudUpdated),
         ));
       }
+      final localExpenses = await (_db.select(_db.expenses)
+            ..where((e) => e.businessId.equals(businessId)))
+          .get();
+      for (final local in localExpenses) {
+        if (local.synced &&
+            !cloudExpenseIds.contains(local.id) &&
+            !pendingExpenses.contains(local.id)) {
+          await (_db.delete(_db.expenses)..where((e) => e.id.equals(local.id))).go();
+        }
+      }
 
-      // 6. Pull Quotes (with version comparison)
+      // 6. Pull Quotes (with version comparison, date preservation & delete sync)
       final quotesSnap = await businessRef.collection('quotes').get();
+      final cloudQuoteIds = <String>{};
       for (final doc in quotesSnap.docs) {
+        cloudQuoteIds.add(doc.id);
         final data = doc.data();
         final localQuote = await _db.quotesDao.getById(doc.id);
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
-            DateTime.tryParse(data['createdAt']?.toString() ?? '') ??
+        final cloudCreated = _parseDateTime(data['createdAt'] ?? data['created_at']);
+        final cloudUpdated = _parseDateTime(data['updatedAt'] ?? data['updated_at']) ??
+            cloudCreated ??
             DateTime.fromMillisecondsSinceEpoch(0);
         final isPending = pendingQuotes.contains(doc.id);
 
@@ -476,6 +688,8 @@ class SyncService {
           }
         }
 
+        final finalQuoteCreated = cloudCreated ?? localQuote?.createdAt ?? DateTime.now();
+
         await _db.quotesDao.upsert(QuotesCompanion(
           id: drift.Value(doc.id),
           quoteNumber: drift.Value(data['quoteNumber'] ?? ''),
@@ -483,7 +697,7 @@ class SyncService {
           status: drift.Value(data['status'] ?? 'pending'),
           total: drift.Value((data['total'] ?? 0).toDouble()),
           businessId: drift.Value(businessId),
-          createdAt: drift.Value(DateTime.tryParse(data['createdAt']?.toString() ?? '') ?? DateTime.now()),
+          createdAt: drift.Value(finalQuoteCreated),
           updatedAt: drift.Value(cloudUpdated),
         ));
 
@@ -502,10 +716,21 @@ class SyncService {
           ));
         }
       }
+      final localQuotes = await (_db.select(_db.quotes)
+            ..where((q) => q.businessId.equals(businessId)))
+          .get();
+      for (final local in localQuotes) {
+        if (!cloudQuoteIds.contains(local.id) &&
+            !pendingQuotes.contains(local.id)) {
+          await _db.quotesDao.deleteQuote(local.id, syncToCloud: false);
+        }
+      }
 
-      // 7. Pull NCF Sequences (coordinated high-water mark for lastUsed)
+      // 7. Pull NCF Sequences (coordinated high-water mark for lastUsed + delete sync)
       final ncfSnap = await businessRef.collection('ncf_sequences').get();
+      final cloudNcfIds = <String>{};
       for (final doc in ncfSnap.docs) {
+        cloudNcfIds.add(doc.id);
         final data = doc.data();
         final localNcf = await _db.ncfDao.getById(doc.id);
         final cloudLastUsed = (data['lastUsed'] ?? 0) as int;
@@ -531,13 +756,24 @@ class SyncService {
           lastUsed: drift.Value(finalLastUsed),
           businessId: drift.Value(businessId),
           isActive: drift.Value(data['isActive'] ?? true),
-          updatedAt: drift.Value(DateTime.tryParse(data['updatedAt']?.toString() ?? '') ?? DateTime.now()),
+          updatedAt: drift.Value(_parseDateTime(data['updatedAt']) ?? DateTime.now()),
         ), syncToCloud: false);
       }
+      final localNcfList = await (_db.select(_db.ncfSequences)
+            ..where((s) => s.businessId.equals(businessId)))
+          .get();
+      for (final local in localNcfList) {
+        if (!cloudNcfIds.contains(local.id) && !pendingNcf.contains(local.id)) {
+          await _db.ncfDao.deleteSequence(local.id, syncToCloud: false);
+        }
+      }
 
-      // 8. Pull Users
+      // 8. Pull Users (respecting pending local changes & remote deletions)
       final usersSnap = await businessRef.collection('users').get();
+      final cloudUserIds = <String>{};
       for (final doc in usersSnap.docs) {
+        cloudUserIds.add(doc.id);
+        if (pendingUsers.contains(doc.id)) continue;
         final data = doc.data();
         await _db.authDao.upsert(AppUsersCompanion(
           id: drift.Value(doc.id),
@@ -547,14 +783,22 @@ class SyncService {
           businessId: drift.Value(businessId),
         ));
       }
+      final localUsers = await (_db.select(_db.appUsers)
+            ..where((u) => u.businessId.equals(businessId)))
+          .get();
+      for (final local in localUsers) {
+        if (!cloudUserIds.contains(local.id) &&
+            !pendingUsers.contains(local.id)) {
+          await _db.authDao.deleteUser(local.id, syncToCloud: false);
+        }
+      }
 
       // 9. Pull Cash Sessions (with version comparison)
       final cashSessionsSnap = await businessRef.collection('cash_sessions').get();
       for (final doc in cashSessionsSnap.docs) {
         final data = doc.data();
         final localSession = await _db.cashSessionsDao.getById(doc.id);
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
-            DateTime.tryParse(data['openedAt']?.toString() ?? '') ??
+        final cloudUpdated = _parseDateTime(data['updatedAt'] ?? data['openedAt']) ??
             DateTime.fromMillisecondsSinceEpoch(0);
         final isPending = pendingSessions.contains(doc.id);
 
@@ -568,8 +812,8 @@ class SyncService {
           id: drift.Value(doc.id),
           businessId: drift.Value(businessId),
           cashierId: drift.Value(data['cashierId'] ?? ''),
-          openedAt: drift.Value(DateTime.tryParse(data['openedAt']?.toString() ?? '') ?? DateTime.now()),
-          closedAt: drift.Value(data['closedAt'] != null ? DateTime.tryParse(data['closedAt'].toString()) : null),
+          openedAt: drift.Value(_parseDateTime(data['openedAt']) ?? DateTime.now()),
+          closedAt: drift.Value(_parseDateTime(data['closedAt'])),
           startingCash: drift.Value((data['startingCash'] ?? 0).toDouble()),
           calculatedEndingCash: drift.Value(data['calculatedEndingCash'] != null ? (data['calculatedEndingCash'] as num).toDouble() : null),
           actualEndingCash: drift.Value(data['actualEndingCash'] != null ? (data['actualEndingCash'] as num).toDouble() : null),
@@ -591,7 +835,7 @@ class SyncService {
           amount: drift.Value((data['amount'] ?? 0).toDouble()),
           method: drift.Value(data['method'] ?? 'cash'),
           notes: drift.Value(data['notes']),
-          paidAt: drift.Value(DateTime.tryParse(data['paidAt']?.toString() ?? '') ?? DateTime.now()),
+          paidAt: drift.Value(_parseDateTime(data['paidAt']) ?? DateTime.now()),
         ));
       }
 
@@ -600,8 +844,7 @@ class SyncService {
       for (final doc in poSnap.docs) {
         final data = doc.data();
         final localPO = await _db.purchaseOrdersDao.getById(doc.id);
-        final cloudUpdated = DateTime.tryParse(data['updatedAt']?.toString() ?? '') ??
-            DateTime.tryParse(data['createdAt']?.toString() ?? '') ??
+        final cloudUpdated = _parseDateTime(data['updatedAt'] ?? data['createdAt']) ??
             DateTime.fromMillisecondsSinceEpoch(0);
         final isPending = pendingPOs.contains(doc.id);
 
@@ -619,8 +862,8 @@ class SyncService {
           status: drift.Value(data['status'] ?? 'draft'),
           total: drift.Value((data['total'] ?? 0).toDouble()),
           notes: drift.Value(data['notes']),
-          expectedDate: drift.Value(data['expectedDate'] != null ? DateTime.tryParse(data['expectedDate'].toString()) : null),
-          createdAt: drift.Value(DateTime.tryParse(data['createdAt']?.toString() ?? '') ?? DateTime.now()),
+          expectedDate: drift.Value(_parseDateTime(data['expectedDate'])),
+          createdAt: drift.Value(_parseDateTime(data['createdAt']) ?? DateTime.now()),
           updatedAt: drift.Value(cloudUpdated),
         ));
 
@@ -639,9 +882,26 @@ class SyncService {
         }
       }
 
+      // 12. Pull AppSettings (e.g. card_fee_percentage)
+      final settingsSnap = await businessRef.collection('app_settings').get();
+      final pendingSettings = await _db.syncDao.getPendingEntityIds('app_settings');
+      for (final doc in settingsSnap.docs) {
+        if (pendingSettings.contains(doc.id)) continue;
+        final val = doc.data()['value'];
+        if (val != null) {
+          await _db.businessDao.setSetting(
+            doc.id,
+            val.toString(),
+            syncToCloud: false,
+          );
+        }
+      }
+
       debugPrint('[SyncService] Pull completed successfully for $businessId');
     } catch (e) {
       debugPrint('[SyncService] Pull from cloud failed: $e');
+    } finally {
+      _isPulling = false;
     }
   }
 }

@@ -20,7 +20,7 @@ final authStateProvider = StreamProvider<User?>((ref) {
 final activeBranchIdProvider = StateProvider<String>((ref) {
   final prefs = ref.watch(sharedPreferencesProvider);
   final stored = prefs.getString('active_branch_id');
-  final fbUser = FirebaseAuth.instance.currentUser;
+  final fbUser = ref.watch(authStateProvider).valueOrNull ?? FirebaseAuth.instance.currentUser;
   
   // If stored is default_business but we have a firebase user, use their UID
   if (fbUser != null && (stored == null || stored == 'default_business')) {
@@ -41,10 +41,32 @@ final currentBusinessIdProvider = Provider<String>((ref) {
   return ref.watch(activeBranchIdProvider);
 });
 
-// Provides the current user role (local for POS multi-user)
-final userRoleProvider = StateProvider<String>((ref) {
-  final prefs = ref.watch(sharedPreferencesProvider);
-  return prefs.getString('user_role') ?? 'admin';
+// Derived user role (cannot be escalated by modifying SharedPreferences)
+final userRoleProvider = Provider<String>((ref) {
+  final localUser = ref.watch(localUserProvider);
+  if (localUser != null) return localUser.role;
+  final fbUser = ref.watch(authStateProvider).valueOrNull;
+  if (fbUser != null && !fbUser.isAnonymous) return 'admin';
+  return 'cashier';
+});
+
+// Platform super-admin verification via Firebase ID token claims or Firestore platform_admins/{uid}
+final isPlatformAdminProvider = FutureProvider.autoDispose<bool>((ref) async {
+  final fbUser = ref.watch(authStateProvider).valueOrNull;
+  if (fbUser == null || fbUser.isAnonymous) return false;
+  try {
+    final tokenResult = await fbUser.getIdTokenResult();
+    final claims = tokenResult.claims;
+    if (claims != null &&
+        (claims['platformAdmin'] == true || claims['superAdmin'] == true)) {
+      return true;
+    }
+    final firestore = ref.watch(firestoreProvider);
+    final doc = await firestore.collection('platform_admins').doc(fbUser.uid).get();
+    return doc.exists && (doc.data()?['active'] != false);
+  } catch (_) {
+    return false;
+  }
 });
 
 // Provides the current locally authenticated employee
@@ -60,7 +82,6 @@ final authInitProvider = FutureProvider<void>((ref) async {
     final user = await (db.select(db.appUsers)..where((u) => u.id.equals(localId))).getSingleOrNull();
     if (user != null) {
       ref.read(localUserProvider.notifier).state = user;
-      ref.read(userRoleProvider.notifier).state = user.role;
       ref.read(activeBranchIdProvider.notifier).state = user.businessId;
 
       // Ensure a Firebase session for Firestore access
@@ -83,7 +104,7 @@ class AuthController extends StateNotifier<AsyncValue<void>> {
   AuthController(this._auth) : super(const AsyncData(null));
 
   Future<void> _ensureBusinessSetup(String uid, AppDatabase db, WidgetRef ref) async {
-    // 1. Ensure business record exists
+    // 1. Ensure business record exists (epoch 0 so cloud data always wins if present)
     final existing = await db.businessDao.getBusiness(uid);
     if (existing == null) {
       await db.into(db.businesses).insertOnConflictUpdate(BusinessesCompanion(
@@ -91,7 +112,7 @@ class AuthController extends StateNotifier<AsyncValue<void>> {
         name: const drift.Value('Mi Negocio'),
         currency: const drift.Value('USD'),
         currencySymbol: const drift.Value('\$'),
-        updatedAt: drift.Value(DateTime.now()),
+        updatedAt: drift.Value(DateTime.fromMillisecondsSinceEpoch(0)),
       ));
     }
 
@@ -179,12 +200,11 @@ class AuthController extends StateNotifier<AsyncValue<void>> {
       if (localUser != null) {
         // Logged in as Local User
         ref.read(localUserProvider.notifier).state = localUser;
-        ref.read(userRoleProvider.notifier).state = localUser.role;
         
-        // Persist session
+        // Persist session (role stays derived from DB record, not prefs)
         final prefs = ref.read(sharedPreferencesProvider);
         await prefs.setString('local_user_id', localUser.id);
-        await prefs.setString('user_role', localUser.role);
+        await prefs.remove('user_role');
         
         // Switch to the user's branch
         ref.read(activeBranchIdProvider.notifier).state = localUser.businessId;
@@ -258,7 +278,6 @@ class AuthController extends StateNotifier<AsyncValue<void>> {
       
       // 2. Local session cleanup
       ref.read(localUserProvider.notifier).state = null;
-      ref.read(userRoleProvider.notifier).state = 'admin';
       
       final prefs = ref.read(sharedPreferencesProvider);
       await prefs.remove('local_user_id');

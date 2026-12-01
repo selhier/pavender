@@ -47,7 +47,40 @@ class SuppliersScreen extends ConsumerWidget {
                   leading: const CircleAvatar(child: Icon(Icons.business_rounded)),
                   title: Text(s.name, style: const TextStyle(fontWeight: FontWeight.bold)),
                   subtitle: Text(s.rnc ?? 'Sin RNC'),
-                  trailing: const Icon(Icons.edit_rounded, size: 20),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.edit_rounded, size: 20),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline_rounded,
+                            color: AppColors.error, size: 20),
+                        onPressed: () async {
+                          final confirm = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('¿Eliminar proveedor?'),
+                              content: Text('Se eliminará a ${s.name}.'),
+                              actions: [
+                                TextButton(
+                                    onPressed: () => Navigator.pop(ctx, false),
+                                    child: const Text('Cancelar')),
+                                TextButton(
+                                    onPressed: () => Navigator.pop(ctx, true),
+                                    child: const Text('Eliminar',
+                                        style: TextStyle(color: AppColors.error))),
+                              ],
+                            ),
+                          );
+                          if (confirm == true) {
+                            await ref
+                                .read(databaseProvider)
+                                .suppliersDao
+                                .deleteSupplier(s.id);
+                          }
+                        },
+                      ),
+                    ],
+                  ),
                   onTap: () => _showSupplierForm(context, ref, supplier: s),
                 ),
               ).animate(delay: (i * 40).ms).fadeIn().slideY(begin: 0.1);

@@ -100,11 +100,44 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
                             _CustomerBalanceWidget(customerId: c.id),
                           ],
                         ),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.edit_rounded,
-                              color: AppColors.primary, size: 20),
-                          onPressed: () =>
-                              context.push('/customers/edit/${c.id}'),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.edit_rounded,
+                                  color: AppColors.primary, size: 20),
+                              onPressed: () =>
+                                  context.push('/customers/edit/${c.id}'),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline_rounded,
+                                  color: AppColors.error, size: 20),
+                              onPressed: () async {
+                                final confirm = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('¿Eliminar cliente?'),
+                                    content: Text('Se eliminará a ${c.name}.'),
+                                    actions: [
+                                      TextButton(
+                                          onPressed: () => Navigator.pop(ctx, false),
+                                          child: const Text('Cancelar')),
+                                      TextButton(
+                                          onPressed: () => Navigator.pop(ctx, true),
+                                          child: const Text('Eliminar',
+                                              style: TextStyle(color: AppColors.error))),
+                                    ],
+                                  ),
+                                );
+                                if (confirm == true) {
+                                  await ref
+                                      .read(databaseProvider)
+                                      .customersDao
+                                      .deleteCustomer(c.id);
+                                }
+                              },
+                            ),
+                          ],
                         ),
                         isThreeLine:
                             c.email != null && c.phone != null,

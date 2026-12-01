@@ -131,73 +131,89 @@ class _CashShiftScreenState extends ConsumerState<CashShiftScreen> {
           final session = snapshot.data;
           final isOpen = session != null;
 
-          return Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: isOpen ? AppColors.success.withValues(alpha: 0.1) : AppColors.warning.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(16),
+          return LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              padding: const EdgeInsets.all(24.0),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: 600,
+                    minHeight: (constraints.maxHeight - 48).clamp(0.0, double.infinity),
                   ),
-                  child: Row(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Icon(isOpen ? Icons.lock_open_rounded : Icons.lock_rounded, 
-                        color: isOpen ? AppColors.success : AppColors.warning, size: 40),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(isOpen ? 'Turno Activo' : 'Caja Cerrada', 
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-                            if (isOpen) ...[
-                              const SizedBox(height: 4),
-                              Text('Abierto desde: ${fmt.format(session.openedAt)}'),
-                              Text('Fondo inicial: \$${session.startingCash.toStringAsFixed(2)}'),
-                            ]
-                          ],
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(20),
+                            decoration: BoxDecoration(
+                              color: isOpen ? AppColors.success.withValues(alpha: 0.1) : AppColors.warning.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(isOpen ? Icons.lock_open_rounded : Icons.lock_rounded, 
+                                  color: isOpen ? AppColors.success : AppColors.warning, size: 40),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(isOpen ? 'Turno Activo' : 'Caja Cerrada', 
+                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                                      if (isOpen) ...[
+                                        const SizedBox(height: 4),
+                                        Text('Abierto desde: ${fmt.format(session.openedAt)}'),
+                                        Text('Fondo inicial: \$${session.startingCash.toStringAsFixed(2)}'),
+                                      ]
+                                    ],
+                                  ),
+                                )
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 24),
+                          TextField(
+                            controller: _amountCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: InputDecoration(
+                              labelText: isOpen ? 'Efectivo actual contado' : 'Fondo inicial base',
+                              prefixIcon: const Icon(Icons.attach_money_rounded),
+                              border: const OutlineInputBorder(),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          TextField(
+                            controller: _notesCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Observaciones',
+                              prefixIcon: Icon(Icons.note_alt_rounded),
+                              border: OutlineInputBorder(),
+                            ),
+                            maxLines: 2,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 24),
+                      if (_isLoading)
+                        const Center(child: CircularProgressIndicator())
+                      else
+                        FilledButton.icon(
+                          onPressed: () => _processSession(!isOpen, session),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: isOpen ? AppColors.error : AppColors.primary,
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                          ),
+                          icon: Icon(isOpen ? Icons.calculate_rounded : Icons.point_of_sale_rounded),
+                          label: Text(isOpen ? 'Realizar Cierre Z' : 'Abrir Turno de Caja', style: const TextStyle(fontSize: 16)),
                         ),
-                      )
                     ],
                   ),
                 ),
-                const SizedBox(height: 32),
-                TextField(
-                  controller: _amountCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(
-                    labelText: isOpen ? 'Efectivo actual contado' : 'Fondo inicial base',
-                    prefixIcon: const Icon(Icons.attach_money_rounded),
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _notesCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Observaciones',
-                    prefixIcon: Icon(Icons.note_alt_rounded),
-                    border: OutlineInputBorder(),
-                  ),
-                  maxLines: 2,
-                ),
-                const Spacer(),
-                if (_isLoading)
-                   const Center(child: CircularProgressIndicator())
-                else
-                  FilledButton.icon(
-                    onPressed: () => _processSession(!isOpen, session),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: isOpen ? AppColors.error : AppColors.primary,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                    ),
-                    icon: Icon(isOpen ? Icons.calculate_rounded : Icons.point_of_sale_rounded),
-                    label: Text(isOpen ? 'Realizar Cierre Z' : 'Abrir Turno de Caja', style: const TextStyle(fontSize: 16)),
-                  ),
-              ],
+              ),
             ),
           );
         },

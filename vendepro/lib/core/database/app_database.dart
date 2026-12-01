@@ -43,7 +43,7 @@ part 'app_database.g.dart';
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  AppDatabase() : super(connect());
+  AppDatabase([QueryExecutor? executor]) : super(executor ?? connect());
 
   @override
   int get schemaVersion => 9;

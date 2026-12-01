@@ -108,6 +108,9 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
   @override
   Widget build(BuildContext context) {
     final isEdit = widget.productId != null;
+    final categories = ref.watch(categoriesStreamProvider).value ?? [];
+    final validCategoryId =
+        categories.any((c) => c.id == _categoryId) ? _categoryId : null;
     return LoadingOverlay(
       isLoading: _isLoading,
       child: Scaffold(
@@ -168,6 +171,28 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
                       const SizedBox(width: 12),
                       Expanded(child: _buildField('Sub-Categoría', _subCategory, action: TextInputAction.next)),
                     ]),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String?>(
+                      initialValue: validCategoryId,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Categoría',
+                        prefixIcon: Icon(Icons.category_rounded, size: 20),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('Sin categoría'),
+                        ),
+                        ...categories.map(
+                          (c) => DropdownMenuItem<String?>(
+                            value: c.id,
+                            child: Text('${c.icon} ${c.name}'),
+                          ),
+                        ),
+                      ],
+                      onChanged: (v) => setState(() => _categoryId = v),
+                    ),
                     const SizedBox(height: 12),
                     _buildField('Descripción', _description, maxLines: 3, action: TextInputAction.next),
                   ]),

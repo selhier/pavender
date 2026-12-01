@@ -66,6 +66,7 @@ dependencies:
   excel: ^4.0.6
   print_bluetooth_thermal: ^1.1.8
   esc_pos_utils_plus: ^2.0.3
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:

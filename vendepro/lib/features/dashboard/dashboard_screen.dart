@@ -24,7 +24,7 @@ class DashboardScreen extends ConsumerWidget {
     final totalReceivable = ref.watch(totalReceivableProvider);
     final totalPayable = ref.watch(totalPayableProvider);
 
-    final currencyFmt = NumberFormat.currency(symbol: '\$', decimalDigits: 2);
+    final currencyFmt = ref.watch(currencyFormatterProvider);
 
     return Scaffold(
       body: CustomScrollView(
@@ -50,48 +50,62 @@ class DashboardScreen extends ConsumerWidget {
                 padding:
                     const EdgeInsets.fromLTRB(20, 50, 20, 16),
                 child: business.when(
-                  data: (b) => Row(
-                    children: [
-                      if (b?.logoPath != null)
-                        Container(
-                          width: 48,
-                          height: 48,
-                          margin: const EdgeInsets.only(right: 12),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            image: DecorationImage(
-                              image: MemoryImage(base64Decode(b!.logoPath!)),
-                              fit: BoxFit.cover,
+                  data: (b) {
+                    ImageProvider? logoImage;
+                    final rawLogo = b?.logoPath?.trim();
+                    if (rawLogo != null && rawLogo.isNotEmpty) {
+                      if (rawLogo.startsWith('http://') || rawLogo.startsWith('https://')) {
+                        logoImage = NetworkImage(rawLogo);
+                      } else {
+                        try {
+                          final cleaned = rawLogo.contains('base64,') ? rawLogo.split('base64,').last : rawLogo;
+                          logoImage = MemoryImage(base64Decode(cleaned));
+                        } catch (_) {}
+                      }
+                    }
+                    return Row(
+                      children: [
+                        if (logoImage != null)
+                          Container(
+                            width: 48,
+                            height: 48,
+                            margin: const EdgeInsets.only(right: 12),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              image: DecorationImage(
+                                image: logoImage,
+                                fit: BoxFit.cover,
+                              ),
                             ),
                           ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              Text(
+                                '¡Hola, ${b?.name ?? "Mi Negocio"}! 👋',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .headlineSmall
+                                    ?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                              ),
+                              Text(
+                                DateFormat('EEEE, d MMMM yyyy', 'es')
+                                    .format(DateTime.now()),
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.copyWith(color: Colors.grey),
+                              ),
+                            ],
+                          ),
                         ),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            Text(
-                              '¡Hola, ${b?.name ?? "Mi Negocio"}! 👋',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .headlineSmall
-                                  ?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                            ),
-                            Text(
-                              DateFormat('EEEE, d MMMM yyyy', 'es')
-                                  .format(DateTime.now()),
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodyMedium
-                                  ?.copyWith(color: Colors.grey),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    );
+                  },
                   loading: () => const CircularProgressIndicator(),
                   error: (err, _) => Text('Error: $err'),
                 ),
@@ -150,7 +164,7 @@ class DashboardScreen extends ConsumerWidget {
                   )
                 else
                   ...((invoices.value ?? []).take(5).map(
-                        (inv) => _InvoiceTile(invoice: inv),
+                        (inv) => _InvoiceTile(invoice: inv, currencyFmt: currencyFmt),
                       )),
 
                 // Low stock alert
@@ -434,6 +448,9 @@ class _SalesChart extends StatelessWidget {
             height: 160,
             child: LineChart(
               LineChartData(
+                minX: 0,
+                maxX: 6,
+                minY: 0,
                 gridData: FlGridData(
                   show: true,
                   drawVerticalLine: false,
@@ -452,13 +469,23 @@ class _SalesChart extends StatelessWidget {
                   bottomTitles: AxisTitles(
                     sideTitles: SideTitles(
                       showTitles: true,
+                      interval: 1,
+                      reservedSize: 28,
                       getTitlesWidget: (value, meta) {
+                        if (value < 0 ||
+                            value > 6 ||
+                            value != value.roundToDouble()) {
+                          return const SizedBox.shrink();
+                        }
                         final day = now.subtract(
                             Duration(days: 6 - value.toInt()));
-                        return Text(
-                          DateFormat('dd/MM').format(day),
-                          style: const TextStyle(
-                              fontSize: 10, color: Colors.grey),
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            DateFormat('dd/MM').format(day),
+                            style: const TextStyle(
+                                fontSize: 10, color: Colors.grey),
+                          ),
                         );
                       },
                     ),
@@ -521,7 +548,8 @@ class _ChartLegend extends StatelessWidget {
 
 class _InvoiceTile extends StatelessWidget {
   final dynamic invoice;
-  const _InvoiceTile({required this.invoice});
+  final NumberFormat currencyFmt;
+  const _InvoiceTile({required this.invoice, required this.currencyFmt});
 
   @override
   Widget build(BuildContext context) {
@@ -555,7 +583,7 @@ class _InvoiceTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                '\$${invoice.total.toStringAsFixed(2)}',
+                currencyFmt.format(invoice.total),
                 style: const TextStyle(
                     fontWeight: FontWeight.w700, fontSize: 13),
               ),

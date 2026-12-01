@@ -35,6 +35,8 @@ import '../providers/providers.dart';
 
 final appRouterProvider = Provider<GoRouter>((ref) {
   final authState = ref.watch(authStateProvider);
+  final role = ref.watch(userRoleProvider);
+  final isPlatformAdmin = ref.watch(isPlatformAdminProvider).valueOrNull ?? false;
   final prefs = ref.watch(sharedPreferencesProvider);
 
   return GoRouter(
@@ -42,9 +44,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     redirect: (context, state) {
       final isAuth = ref.watch(isLoggedInProvider);
       final hasSeenOnboarding = prefs.getBool('has_seen_onboarding') ?? false;
-      final isLoggingIn = state.matchedLocation == '/login' ||
-          state.matchedLocation == '/register';
-      final isOnboarding = state.matchedLocation == '/onboarding';
+      final location = state.matchedLocation;
+      final isLoggingIn = location == '/login' || location == '/register';
+      final isOnboarding = location == '/onboarding';
 
       if (!hasSeenOnboarding && !isOnboarding) {
         return '/onboarding';
@@ -61,6 +63,23 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       }
 
       if (isAuth && isLoggingIn) {
+        return '/dashboard';
+      }
+
+      if (location == '/platform-admin' && !isPlatformAdmin) {
+        return '/dashboard';
+      }
+
+      const adminPrefixes = [
+        '/inventory',
+        '/suppliers',
+        '/expenses',
+        '/reports',
+        '/settings',
+      ];
+      if (isAuth &&
+          role != 'admin' &&
+          adminPrefixes.any((prefix) => location.startsWith(prefix))) {
         return '/dashboard';
       }
 

@@ -69,47 +69,52 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   itemCount: _pages.length,
                   itemBuilder: (context, index) {
                     final page = _pages[index];
-                    return Padding(
-                      padding: const EdgeInsets.all(40),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: 160,
-                            height: 160,
-                            decoration: BoxDecoration(
-                              color: (page['color'] as Color).withValues(alpha: 0.1),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: (page['color'] as Color).withValues(alpha: 0.3),
-                                width: 2,
-                              ),
-                            ),
-                            child: Icon(
-                              page['icon'] as IconData,
-                              size: 80,
-                              color: page['color'] as Color,
-                            ),
-                          ).animate().scale(duration: 600.ms, curve: Curves.elasticOut),
-                          const SizedBox(height: 60),
-                          Text(
-                            page['title'] as String,
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
+                    return Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(24),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 520),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                width: 140,
+                                height: 140,
+                                decoration: BoxDecoration(
+                                  color: (page['color'] as Color).withValues(alpha: 0.1),
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: (page['color'] as Color).withValues(alpha: 0.3),
+                                    width: 2,
+                                  ),
                                 ),
-                          ).animate(delay: 200.ms).fadeIn().slideY(begin: 0.2, end: 0),
-                          const SizedBox(height: 16),
-                          Text(
-                            page['subtitle'] as String,
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                                  color: Colors.grey,
-                                  height: 1.5,
+                                child: Icon(
+                                  page['icon'] as IconData,
+                                  size: 72,
+                                  color: page['color'] as Color,
                                 ),
-                          ).animate(delay: 300.ms).fadeIn().slideY(begin: 0.2, end: 0),
-                        ],
+                              ).animate().scale(duration: 600.ms, curve: Curves.elasticOut),
+                              const SizedBox(height: 40),
+                              Text(
+                                page['title'] as String,
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                    ),
+                              ).animate(delay: 200.ms).fadeIn().slideY(begin: 0.2, end: 0),
+                              const SizedBox(height: 16),
+                              Text(
+                                page['subtitle'] as String,
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                                      color: Colors.grey,
+                                      height: 1.5,
+                                    ),
+                              ).animate(delay: 300.ms).fadeIn().slideY(begin: 0.2, end: 0),
+                            ],
+                          ),
+                        ),
                       ),
                     );
                   },

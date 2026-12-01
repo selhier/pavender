@@ -14,7 +14,7 @@ class QuoteListScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final quotesAsync = ref.watch(quotesStreamProvider);
-    final currencyFmt = NumberFormat.currency(symbol: '\$', decimalDigits: 2);
+    final currencyFmt = ref.watch(currencyFormatterProvider);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Cotizaciones')),

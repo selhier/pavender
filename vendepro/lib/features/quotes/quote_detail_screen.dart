@@ -124,6 +124,8 @@ class QuoteDetailScreen extends ConsumerWidget {
           ncfType: drift.Value(ncfType),
           businessId: drift.Value(bId),
           createdAt: drift.Value(today),
+          issuedAt: drift.Value(today),
+          updatedAt: drift.Value(today),
         ));
 
         // 2. Create Items & Update Stock
@@ -139,11 +141,8 @@ class QuoteDetailScreen extends ConsumerWidget {
             subtotal: drift.Value(item.subtotal),
           ));
 
-          // Update Stock
-          final p = await db.productsDao.getById(item.productId);
-          if (p != null) {
-            await db.productsDao.updateStock(p.id, p.stock - item.quantity);
-          }
+          // Update Stock using relative delta
+          await db.productsDao.adjustStock(item.productId, -item.quantity);
         }
 
         // 3. Mark Quote as Converted
@@ -163,10 +162,40 @@ class QuoteDetailScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final db = ref.watch(databaseProvider);
-    final currencyFmt = NumberFormat.currency(symbol: '\$', decimalDigits: 2);
+    final currencyFmt = ref.watch(currencyFormatterProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Detalle de Cotización')),
+      appBar: AppBar(
+        title: const Text('Detalle de Cotización'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.delete_outline_rounded, color: AppColors.error),
+            tooltip: 'Eliminar cotización',
+            onPressed: () async {
+              final confirm = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('¿Eliminar cotización?'),
+                  content: const Text('Esta acción no se puede deshacer.'),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Cancelar')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Eliminar',
+                            style: TextStyle(color: AppColors.error))),
+                  ],
+                ),
+              );
+              if (confirm == true) {
+                await db.quotesDao.deleteQuote(quoteId);
+                if (context.mounted) context.pop();
+              }
+            },
+          ),
+        ],
+      ),
       body: FutureBuilder(
         future: Future.wait([
           db.quotesDao.getById(quoteId),

@@ -91,7 +91,7 @@ class _InvoicePaymentsScreenState extends ConsumerState<InvoicePaymentsScreen> {
   Widget build(BuildContext context) {
     final db = ref.watch(databaseProvider);
     final dateFmt = DateFormat('dd/MM/yyyy HH:mm');
-    final moneyFmt = NumberFormat.currency(symbol: '\$');
+    final moneyFmt = ref.watch(currencyFormatterProvider);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Cuentas por Cobrar')),
