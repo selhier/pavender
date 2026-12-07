@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../features/dashboard/dashboard_screen.dart';
 import '../../features/dashboard/cash_shift_screen.dart';
+import '../../features/dashboard/sales_analytics_screen.dart';
 import '../../features/inventory/inventory_screen.dart';
 import '../../features/inventory/product_form_screen.dart';
 import '../../features/invoices/invoice_list_screen.dart';
@@ -76,6 +77,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         '/expenses',
         '/reports',
         '/settings',
+        '/invoices/edit',
       ];
       if (isAuth &&
           role != 'admin' &&
@@ -111,6 +113,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 path: 'shift',
                 builder: (context, state) => const CashShiftScreen(),
               ),
+              GoRoute(
+                path: 'sales',
+                builder: (context, state) => const SalesAnalyticsScreen(),
+              ),
             ],
           ),
           GoRoute(
@@ -139,6 +145,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               GoRoute(
                 path: 'new',
                 builder: (context, state) => const InvoiceCreateScreen(),
+              ),
+              GoRoute(
+                path: 'edit/:id',
+                builder: (context, state) => InvoiceCreateScreen(
+                    invoiceId: state.pathParameters['id']),
               ),
               GoRoute(
                 path: ':id',
@@ -178,6 +189,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               GoRoute(
                 path: 'new',
                 builder: (context, state) => const ExpenseFormScreen(),
+              ),
+              GoRoute(
+                path: 'edit/:id',
+                builder: (context, state) => ExpenseFormScreen(
+                  expenseId: state.pathParameters['id'],
+                ),
               ),
             ],
           ),

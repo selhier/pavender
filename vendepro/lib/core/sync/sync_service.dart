@@ -66,6 +66,7 @@ class SyncService {
     watchStream(businessRef.collection('purchase_orders').snapshots());
     watchStream(businessRef.collection('categories').snapshots());
     watchStream(businessRef.collection('users').snapshots());
+    watchStream(businessRef.collection('invoice_payments').snapshots());
   }
 
   void startListening() {
@@ -319,6 +320,9 @@ class SyncService {
       final pendingSessions = await _db.syncDao.getPendingEntityIds('cash_sessions');
       final pendingPOs = await _db.syncDao.getPendingEntityIds('purchase_orders');
       final pendingUsers = await _db.syncDao.getPendingEntityIds('users');
+      final pendingInvoices = await _db.syncDao.getPendingEntityIds('invoices');
+      final pendingInvoiceItems = await _db.syncDao.getPendingEntityIds('invoice_items');
+      final pendingPayments = await _db.syncDao.getPendingEntityIds('invoice_payments');
 
       // 0. Pull Business info (with fallback and self-heal)
       var businessDocSnap = await businessRef.get();
@@ -563,8 +567,10 @@ class SyncService {
           data['updated_at']
         ) ?? cloudCreated ?? DateTime.fromMillisecondsSinceEpoch(0);
 
-        if (localInv != null && localInv.updatedAt.isAfter(cloudUpdated)) {
-          continue; // Local invoice is newer
+        if (localInv != null &&
+            (pendingInvoices.contains(doc.id) ||
+                localInv.updatedAt.isAfter(cloudUpdated))) {
+          continue; // Local invoice is newer or pending upload
         }
 
         // CRITICAL DATE PRESERVATION:
@@ -608,9 +614,11 @@ class SyncService {
           synced: const drift.Value(true),
         ));
 
-        // Pull Invoice Items
+        // Pull Invoice Items (and prune removed items from edited invoices)
         final itemsSnap = await doc.reference.collection('invoice_items').get();
+        final cloudItemIds = <String>{};
         for (final itemDoc in itemsSnap.docs) {
+          cloudItemIds.add(itemDoc.id);
           final itemData = itemDoc.data();
           await _db.invoicesDao.upsertItem(InvoiceItemsCompanion(
             id: drift.Value(itemDoc.id),
@@ -619,9 +627,19 @@ class SyncService {
             productName: drift.Value(itemData['productName'] ?? ''),
             unitPrice: drift.Value((itemData['unitPrice'] ?? 0).toDouble()),
             quantity: drift.Value(itemData['quantity'] ?? 1),
+            discount: drift.Value((itemData['discount'] ?? 0).toDouble()),
             taxAmount: drift.Value((itemData['taxAmount'] ?? 0).toDouble()),
             subtotal: drift.Value((itemData['subtotal'] ?? 0).toDouble()),
           ));
+        }
+        final localItems = await _db.invoicesDao.getItems(doc.id);
+        for (final localItem in localItems) {
+          if (!cloudItemIds.contains(localItem.id) &&
+              !pendingInvoiceItems.contains(localItem.id)) {
+            await (_db.delete(_db.invoiceItems)
+                  ..where((i) => i.id.equals(localItem.id)))
+                .go();
+          }
         }
       }
 
@@ -651,6 +669,8 @@ class SyncService {
           amount: drift.Value((data['amount'] ?? 0).toDouble()),
           description: drift.Value(data['description'] ?? ''),
           category: drift.Value(data['category'] ?? ''),
+          supplierId: drift.Value(data['supplierId']?.toString()),
+          itemsJson: drift.Value(data['itemsJson']?.toString()),
           date: drift.Value(finalExpDate),
           businessId: drift.Value(businessId),
           status: drift.Value(data['status'] ?? 'paid'),
@@ -827,6 +847,7 @@ class SyncService {
       // 10. Pull Invoice Payments
       final paymentsSnap = await businessRef.collection('invoice_payments').get();
       for (final doc in paymentsSnap.docs) {
+        if (pendingPayments.contains(doc.id)) continue;
         final data = doc.data();
         await _db.into(_db.invoicePayments).insertOnConflictUpdate(InvoicePaymentsCompanion(
           id: drift.Value(doc.id),

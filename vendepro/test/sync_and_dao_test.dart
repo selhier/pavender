@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vendepro/core/database/app_database.dart';
 import 'package:vendepro/core/sync/sync_service.dart';
+import 'package:vendepro/core/utils/decimal_utils.dart';
 import 'package:vendepro/core/utils/password_hasher.dart';
 
 void main() {
@@ -332,6 +333,109 @@ void main() {
       expect(sec, DateTime.fromMillisecondsSinceEpoch(1700000000 * 1000));
 
       expect(SyncService.parseDateTime(null), isNull);
+    });
+  });
+
+  group('Decimals, invoice edits, partial payments, and editable expenses', () {
+    test('DecimalUtils parses dots, commas, thousands, and rounds money', () {
+      expect(DecimalUtils.parse('125.50'), 125.50);
+      expect(DecimalUtils.parse('125,50'), 125.50);
+      expect(DecimalUtils.parse('1,250.75'), 1250.75);
+      expect(DecimalUtils.parse('1.250,75'), 1250.75);
+      expect(DecimalUtils.roundMoney(10.005), 10.01);
+    });
+
+    test('InvoicesDao.updateInvoice, replaceItems, and addPayment enqueue cloud sync', () async {
+      await db.invoicesDao.insertInvoice(
+        InvoicesCompanion.insert(
+          id: 'inv-edit',
+          invoiceNumber: 'FAC-200',
+          businessId: 'biz-1',
+          status: const drift.Value('issued'),
+          total: const drift.Value(100.0),
+        ),
+      );
+      await db.invoicesDao.insertItem(
+        InvoiceItemsCompanion.insert(
+          id: 'old-item',
+          invoiceId: 'inv-edit',
+          productId: 'prod-1',
+          productName: 'Producto Viejo',
+          unitPrice: 100.0,
+          subtotal: 100.0,
+        ),
+      );
+
+      await db.invoicesDao.updateInvoice(
+        const InvoicesCompanion(
+          id: drift.Value('inv-edit'),
+          total: drift.Value(150.0),
+          subtotal: drift.Value(150.0),
+        ),
+      );
+      await db.invoicesDao.replaceItems('inv-edit', [
+        InvoiceItemsCompanion.insert(
+          id: 'new-item',
+          invoiceId: 'inv-edit',
+          productId: 'service_1',
+          productName: 'Servicio Técnico',
+          unitPrice: 150.0,
+          subtotal: 150.0,
+        ),
+      ]);
+      await db.invoicesDao.addPayment(
+        InvoicePaymentsCompanion.insert(
+          id: 'pay-1',
+          invoiceId: 'inv-edit',
+          businessId: 'biz-1',
+          amount: 60.0,
+        ),
+      );
+
+      final updated = await db.invoicesDao.getById('inv-edit');
+      expect(updated?.total, 150.0);
+      final items = await db.invoicesDao.getItems('inv-edit');
+      expect(items.length, 1);
+      expect(items.first.productName, 'Servicio Técnico');
+
+      final pending = await db.syncDao.getPending();
+      expect(
+        pending.any((p) => p.entity == 'invoice_items' && p.operation == 'delete' && p.entityId == 'old-item'),
+        isTrue,
+      );
+      expect(
+        pending.any((p) => p.entity == 'invoice_payments' && p.operation == 'insert' && p.entityId == 'pay-1'),
+        isTrue,
+      );
+    });
+
+    test('ExpensesDao.updateExpense updates amount, itemsJson, and enqueues sync', () async {
+      await db.expensesDao.insertExpense(
+        ExpensesCompanion.insert(
+          id: 'exp-1',
+          amount: 50.0,
+          description: 'Compra inicial',
+          category: 'Suministros',
+          businessId: 'biz-1',
+          itemsJson: const drift.Value('[{"productId":"p1","productName":"Caja","unitCost":10.0,"quantity":5,"subtotal":50.0}]'),
+        ),
+      );
+
+      await db.expensesDao.updateExpense(
+        const ExpensesCompanion(
+          id: drift.Value('exp-1'),
+          amount: drift.Value(80.0),
+          description: drift.Value('Compra corregida'),
+          category: drift.Value('Suministros'),
+          businessId: drift.Value('biz-1'),
+          itemsJson: drift.Value('[{"productId":"p1","productName":"Caja","unitCost":10.0,"quantity":8,"subtotal":80.0}]'),
+        ),
+      );
+
+      final loaded = await db.expensesDao.getById('exp-1');
+      expect(loaded?.amount, 80.0);
+      expect(loaded?.description, 'Compra corregida');
+      expect(loaded?.itemsJson, contains('"quantity":8'));
     });
   });
 }

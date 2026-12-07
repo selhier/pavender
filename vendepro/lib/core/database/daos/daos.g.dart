@@ -11,6 +11,7 @@ mixin _$InvoicesDaoMixin on DatabaseAccessor<AppDatabase> {
   $InvoicesTable get invoices => attachedDatabase.invoices;
   $InvoiceItemsTable get invoiceItems => attachedDatabase.invoiceItems;
   $ProductsTable get products => attachedDatabase.products;
+  $InvoicePaymentsTable get invoicePayments => attachedDatabase.invoicePayments;
 }
 mixin _$CustomersDaoMixin on DatabaseAccessor<AppDatabase> {
   $CustomersTable get customers => attachedDatabase.customers;

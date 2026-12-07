@@ -1,4 +1,5 @@
 // lib/features/invoices/invoice_payments_screen.dart
+// lib/features/invoices/invoice_payments_screen.dart
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' as drift;
@@ -7,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/database/app_database.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/decimal_utils.dart';
 
 class InvoicePaymentsScreen extends ConsumerStatefulWidget {
   final String invoiceId;
@@ -36,17 +38,26 @@ class _InvoicePaymentsScreenState extends ConsumerState<InvoicePaymentsScreen> {
   }
 
   Future<void> _registerPayment(Invoice invoice, List<InvoicePayment> existing) async {
-    final amount = double.tryParse(_amountCtrl.text) ?? 0.0;
+    final parsed = DecimalUtils.parse(_amountCtrl.text);
+    final amount = parsed != null ? DecimalUtils.roundMoney(parsed) : 0.0;
     if (amount <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ingrese un monto válido')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ingrese un monto válido')),
+      );
       return;
     }
 
-    final alreadyPaid = existing.fold(0.0, (s, p) => s + p.amount);
-    final remaining = invoice.total - alreadyPaid;
+    final alreadyPaid = DecimalUtils.roundMoney(
+      existing.fold<double>(0.0, (s, p) => s + p.amount),
+    );
+    final remaining = DecimalUtils.roundMoney(invoice.total - alreadyPaid);
     if (amount > remaining + 0.01) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('El monto supera el saldo pendiente: \$${remaining.toStringAsFixed(2)}'), backgroundColor: AppColors.error),
+        SnackBar(
+          content: Text(
+              'El monto supera el saldo pendiente: \$${remaining.toStringAsFixed(2)}'),
+          backgroundColor: AppColors.error,
+        ),
       );
       return;
     }
@@ -55,33 +66,41 @@ class _InvoicePaymentsScreenState extends ConsumerState<InvoicePaymentsScreen> {
     try {
       final db = ref.read(databaseProvider);
       final bId = ref.read(currentBusinessIdProvider);
-      await db.into(db.invoicePayments).insert(InvoicePaymentsCompanion.insert(
+      final appliedAmount = amount > remaining ? remaining : amount;
+
+      await db.invoicesDao.addPayment(InvoicePaymentsCompanion.insert(
         id: const Uuid().v4(),
         invoiceId: widget.invoiceId,
         businessId: bId,
-        amount: amount,
+        amount: appliedAmount,
         method: drift.Value(_method),
-        notes: drift.Value(_notesCtrl.text.isEmpty ? null : _notesCtrl.text),
+        notes: drift.Value(
+            _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim()),
       ));
 
-      // If fully paid, update invoice status
-      final newTotal = alreadyPaid + amount;
-      if (newTotal >= invoice.total - 0.01) {
-        await db.invoicesDao.upsert(invoice.toCompanion(true).copyWith(
-          status: const drift.Value('paid'),
-        ));
+      // If fully paid, update invoice status and enqueue cloud sync
+      final newTotal = DecimalUtils.roundMoney(alreadyPaid + appliedAmount);
+      if (newTotal >= DecimalUtils.roundMoney(invoice.total) - 0.01) {
+        await db.invoicesDao.updateStatus(invoice.id, 'paid');
       }
 
       _amountCtrl.clear();
       _notesCtrl.clear();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Abono registrado'), backgroundColor: AppColors.success),
+          const SnackBar(
+            content: Text('Abono registrado'),
+            backgroundColor: AppColors.success,
+          ),
         );
         setState(() {});
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: AppColors.error));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e'), backgroundColor: AppColors.error),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
@@ -92,6 +111,8 @@ class _InvoicePaymentsScreenState extends ConsumerState<InvoicePaymentsScreen> {
     final db = ref.watch(databaseProvider);
     final dateFmt = DateFormat('dd/MM/yyyy HH:mm');
     final moneyFmt = ref.watch(currencyFormatterProvider);
+    ref.watch(invoicesStreamProvider);
+    ref.watch(invoicePaymentsStreamProvider);
 
     return Scaffold(
       appBar: AppBar(title: const Text('Cuentas por Cobrar')),
@@ -101,13 +122,15 @@ class _InvoicePaymentsScreenState extends ConsumerState<InvoicePaymentsScreen> {
           if (!invoiceSnap.hasData) return const Center(child: CircularProgressIndicator());
           final invoice = invoiceSnap.data!;
 
-          return FutureBuilder<List<InvoicePayment>>(
-            future: (db.select(db.invoicePayments)..where((p) => p.invoiceId.equals(widget.invoiceId))).get(),
+          return StreamBuilder<List<InvoicePayment>>(
+            stream: db.invoicesDao.watchPaymentsForInvoice(widget.invoiceId),
             builder: (context, paymentsSnap) {
               final payments = paymentsSnap.data ?? [];
-              final paid = payments.fold(0.0, (s, p) => s + p.amount);
+              final paid = DecimalUtils.roundMoney(
+                  payments.fold<double>(0.0, (s, p) => s + p.amount));
               final total = invoice.total;
-              final remaining = (total - paid).clamp(0, double.infinity);
+              final remaining = DecimalUtils.roundMoney(
+                  (total - paid).clamp(0.0, double.infinity));
               final paidPct = total > 0 ? (paid / total).clamp(0.0, 1.0) : 0.0;
 
               return SingleChildScrollView(
@@ -189,10 +212,13 @@ class _InvoicePaymentsScreenState extends ConsumerState<InvoicePaymentsScreen> {
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         decoration: InputDecoration(
                           labelText: 'Monto del abono',
-                          hintText: 'Pendiente: \$${remaining.toStringAsFixed(2)}',
+                          hintText: 'Pendiente: ${moneyFmt.format(remaining)}',
                           prefixIcon: const Icon(Icons.attach_money_rounded),
                           border: const OutlineInputBorder(),
-                          suffixText: 'máx. \$${remaining.toStringAsFixed(2)}',
+                          suffixIcon: TextButton(
+                            onPressed: () => _amountCtrl.text = remaining.toStringAsFixed(2),
+                            child: const Text('Saldo total'),
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),

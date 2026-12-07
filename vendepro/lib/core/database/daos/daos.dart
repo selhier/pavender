@@ -171,7 +171,7 @@ class ProductsDao extends DatabaseAccessor<AppDatabase> with _$ProductsDaoMixin 
           .watch();
 }
 
-@DriftAccessor(tables: [Invoices, InvoiceItems, Products])
+@DriftAccessor(tables: [Invoices, InvoiceItems, Products, InvoicePayments])
 class InvoicesDao extends DatabaseAccessor<AppDatabase>
     with _$InvoicesDaoMixin {
   InvoicesDao(super.db);
@@ -213,6 +213,76 @@ class InvoicesDao extends DatabaseAccessor<AppDatabase>
 
   Future<void> upsert(InvoicesCompanion invoice) async {
     await into(invoices).insertOnConflictUpdate(invoice);
+  }
+
+  Future<void> updateInvoice(InvoicesCompanion invoice) async {
+    final now = DateTime.now();
+    final withUpdated = invoice.copyWith(updatedAt: Value(now));
+    await (update(invoices)..where((i) => i.id.equals(invoice.id.value)))
+        .write(withUpdated);
+
+    final existing = await getById(invoice.id.value);
+    if (existing != null) {
+      final map = _mapCompanion(withUpdated)
+        ..['id'] = existing.id
+        ..['businessId'] = existing.businessId
+        ..['createdAt'] = existing.createdAt.toIso8601String()
+        ..['issuedAt'] = existing.issuedAt.toIso8601String()
+        ..['updatedAt'] = now.toIso8601String();
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'inv_upd_${existing.id}_${now.microsecondsSinceEpoch}',
+        entity: 'invoices',
+        entityId: existing.id,
+        operation: 'upsert',
+        data: jsonEncode(map),
+      ));
+    }
+  }
+
+  Future<void> replaceItems(
+    String invoiceId,
+    List<InvoiceItemsCompanion> newItems,
+  ) async {
+    final existingItems = await getItems(invoiceId);
+    await (delete(invoiceItems)..where((i) => i.invoiceId.equals(invoiceId))).go();
+    final now = DateTime.now();
+    for (final old in existingItems) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'inv_item_del_${old.id}_${now.microsecondsSinceEpoch}',
+        entity: 'invoice_items',
+        entityId: old.id,
+        operation: 'delete',
+        data: jsonEncode({'id': old.id, 'invoiceId': invoiceId}),
+      ));
+    }
+    for (final item in newItems) {
+      await insertItem(item);
+    }
+  }
+
+  Stream<List<InvoicePayment>> watchPaymentsForInvoice(String invoiceId) =>
+      (select(invoicePayments)
+            ..where((p) => p.invoiceId.equals(invoiceId))
+            ..orderBy([(p) => OrderingTerm.desc(p.paidAt)]))
+          .watch();
+
+  Stream<List<InvoicePayment>> watchAllPayments(String businessId) =>
+      (select(invoicePayments)..where((p) => p.businessId.equals(businessId)))
+          .watch();
+
+  Future<void> addPayment(InvoicePaymentsCompanion payment) async {
+    final now = DateTime.now();
+    final withDate = payment.paidAt.present
+        ? payment
+        : payment.copyWith(paidAt: Value(now));
+    await into(invoicePayments).insert(withDate);
+    await db.syncDao.enqueue(SyncQueueCompanion.insert(
+      id: 'inv_pay_${withDate.id.value}_${now.microsecondsSinceEpoch}',
+      entity: 'invoice_payments',
+      entityId: withDate.id.value,
+      operation: 'insert',
+      data: jsonEncode(_mapCompanion(withDate)),
+    ));
   }
 
   Future<void> upsertItem(InvoiceItemsCompanion item) async {
@@ -465,36 +535,54 @@ class ExpensesDao extends DatabaseAccessor<AppDatabase> with _$ExpensesDaoMixin 
   }
 
   Future<void> insertExpense(ExpensesCompanion expense) async {
-    await into(expenses).insert(expense);
+    final now = DateTime.now();
+    final withUpdated = expense.updatedAt.present
+        ? expense
+        : expense.copyWith(updatedAt: Value(now));
+    await into(expenses).insert(withUpdated);
     await db.syncDao.enqueue(SyncQueueCompanion.insert(
-      id: 'exp_${expense.id.value}_${DateTime.now().millisecondsSinceEpoch}',
+      id: 'exp_${withUpdated.id.value}_${now.microsecondsSinceEpoch}',
       entity: 'expenses',
-      entityId: expense.id.value,
+      entityId: withUpdated.id.value,
       operation: 'insert',
-      data: jsonEncode(_mapCompanion(expense)),
+      data: jsonEncode(_mapCompanion(withUpdated)),
     ));
   }
 
   Future<void> updateExpense(ExpensesCompanion expense) async {
-    await update(expenses).replace(expense);
+    final now = DateTime.now();
+    final withUpdated = expense.copyWith(updatedAt: Value(now));
+    await (update(expenses)..where((e) => e.id.equals(expense.id.value)))
+        .write(withUpdated);
+    final existing = await getById(expense.id.value);
+    final map = _mapCompanion(withUpdated)..['id'] = expense.id.value;
+    if (existing != null) {
+      map['businessId'] = existing.businessId;
+    }
     await db.syncDao.enqueue(SyncQueueCompanion.insert(
-      id: 'exp_upd_${expense.id.value}_${DateTime.now().millisecondsSinceEpoch}',
+      id: 'exp_upd_${expense.id.value}_${now.microsecondsSinceEpoch}',
       entity: 'expenses',
       entityId: expense.id.value,
-      operation: 'update',
-      data: jsonEncode(_mapCompanion(expense)),
+      operation: 'upsert',
+      data: jsonEncode(map),
     ));
   }
 
-  Future<void> deleteExpense(String id) async {
+  Future<void> deleteExpense(String id, {bool syncToCloud = true}) async {
+    final existing = await getById(id);
     await (delete(expenses)..where((e) => e.id.equals(id))).go();
-    await db.syncDao.enqueue(SyncQueueCompanion.insert(
-      id: 'exp_del_${id}_${DateTime.now().millisecondsSinceEpoch}',
-      entity: 'expenses',
-      entityId: id,
-      operation: 'delete',
-      data: jsonEncode({'id': id}),
-    ));
+    if (syncToCloud) {
+      await db.syncDao.enqueue(SyncQueueCompanion.insert(
+        id: 'exp_del_${id}_${DateTime.now().microsecondsSinceEpoch}',
+        entity: 'expenses',
+        entityId: id,
+        operation: 'delete',
+        data: jsonEncode({
+          'id': id,
+          if (existing != null) 'businessId': existing.businessId,
+        }),
+      ));
+    }
   }
 }
 @DriftAccessor(tables: [NcfSequences])

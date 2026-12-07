@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/database/app_database.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/decimal_utils.dart';
 import '../../core/widgets/shared_widgets.dart';
 import 'package:simple_barcode_scanner/simple_barcode_scanner.dart';
 
@@ -73,8 +74,8 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
         id: drift.Value(id),
         name: drift.Value(_name.text.trim()),
         sku: drift.Value(_sku.text.trim().isEmpty ? null : _sku.text.trim()),
-        price: drift.Value(double.tryParse(_price.text) ?? 0),
-        cost: drift.Value(double.tryParse(_cost.text) ?? 0),
+        price: drift.Value(DecimalUtils.roundMoney(DecimalUtils.parse(_price.text) ?? 0)),
+        cost: drift.Value(DecimalUtils.roundMoney(DecimalUtils.parse(_cost.text) ?? 0)),
         stock: drift.Value(int.tryParse(_stock.text) ?? 0),
         minStock: drift.Value(int.tryParse(_minStock.text) ?? 5),
         description: drift.Value(_description.text.isEmpty
@@ -204,9 +205,13 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
                           'Precio de Venta *', 
                           _price,
                           prefix: '\$',
-                          keyboardType: TextInputType.number,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           action: TextInputAction.next,
-                          validator: (v) => v!.isEmpty ? 'Requerido' : null,
+                          validator: (v) {
+                            if (v == null || v.isEmpty) return 'Requerido';
+                            if (DecimalUtils.parse(v) == null) return 'Número inválido';
+                            return null;
+                          },
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -216,7 +221,7 @@ class _ProductFormScreenState extends ConsumerState<ProductFormScreen> {
                           _cost,
                           prefix: '\$',
                           action: TextInputAction.next,
-                          keyboardType: TextInputType.number,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         ),
                       ),
                     ]),

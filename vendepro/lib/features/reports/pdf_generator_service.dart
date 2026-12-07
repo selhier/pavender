@@ -102,7 +102,7 @@ class PDFGeneratorService {
     );
   }
 
-  Future<void> generateInvoiceStandard({
+  Future<Uint8List> buildInvoicePdfBytes({
     required Invoice invoice,
     required List<InvoiceItem> items,
     BusinessesData? business,
@@ -111,11 +111,14 @@ class PDFGeneratorService {
     final fontBold = await PdfGoogleFonts.nunitoBold();
     final pdf = pw.Document(theme: pw.ThemeData.withFont(base: font, bold: fontBold));
     final dateFmt = DateFormat('dd/MM/yyyy HH:mm');
+    final symbol = business?.currencySymbol ?? '\$';
 
     pw.MemoryImage? logoImage;
-    if (business?.logoPath != null && business!.logoPath!.isNotEmpty) {
+    final rawLogo = business?.logoPath?.trim();
+    if (rawLogo != null && rawLogo.isNotEmpty && !rawLogo.startsWith('http')) {
       try {
-        logoImage = pw.MemoryImage(base64Decode(business.logoPath!));
+        final cleaned = rawLogo.contains('base64,') ? rawLogo.split('base64,').last : rawLogo;
+        logoImage = pw.MemoryImage(base64Decode(cleaned));
       } catch (_) {}
     }
 
@@ -200,7 +203,7 @@ class PDFGeneratorService {
                     decoration:
                         const pw.BoxDecoration(color: PdfColor.fromInt(0xFF6C63FF)),
                     children: [
-                      _pdfCell('PRODUCTO', bold: true, white: true),
+                      _pdfCell('CONCEPTO', bold: true, white: true),
                       _pdfCell('CANT.', bold: true, white: true),
                       _pdfCell('PRECIO', bold: true, white: true),
                       _pdfCell('SUBTOTAL', bold: true, white: true),
@@ -210,8 +213,8 @@ class PDFGeneratorService {
                     children: [
                       _pdfCell(item.productName),
                       _pdfCell('${item.quantity}'),
-                      _pdfCell('\$${item.unitPrice.toStringAsFixed(2)}'),
-                      _pdfCell('\$${item.subtotal.toStringAsFixed(2)}'),
+                      _pdfCell('$symbol${item.unitPrice.toStringAsFixed(2)}'),
+                      _pdfCell('$symbol${item.subtotal.toStringAsFixed(2)}'),
                     ],
                   )),
                 ],
@@ -225,14 +228,18 @@ class PDFGeneratorService {
                     crossAxisAlignment: pw.CrossAxisAlignment.end,
                     children: [
                       pw.Text(
-                          'Subtotal: \$${invoice.subtotal.toStringAsFixed(2)}',
+                          'Subtotal: $symbol${invoice.subtotal.toStringAsFixed(2)}',
                           style: const pw.TextStyle(fontSize: 12)),
                       pw.Text(
-                          'Impuesto: \$${invoice.taxAmount.toStringAsFixed(2)}',
+                          'ITBIS / Impuesto: $symbol${invoice.taxAmount.toStringAsFixed(2)}',
                           style: const pw.TextStyle(fontSize: 12)),
+                      if (invoice.discountAmount > 0)
+                        pw.Text(
+                            'Descuento: -$symbol${invoice.discountAmount.toStringAsFixed(2)}',
+                            style: const pw.TextStyle(fontSize: 12)),
                       pw.SizedBox(height: 4),
                       pw.Text(
-                          'TOTAL: \$${invoice.total.toStringAsFixed(2)}',
+                          'TOTAL: $symbol${invoice.total.toStringAsFixed(2)}',
                           style: pw.TextStyle(
                               fontSize: 16,
                               fontWeight: pw.FontWeight.bold,
@@ -253,8 +260,21 @@ class PDFGeneratorService {
       ),
     );
 
+    return pdf.save();
+  }
+
+  Future<void> generateInvoiceStandard({
+    required Invoice invoice,
+    required List<InvoiceItem> items,
+    BusinessesData? business,
+  }) async {
+    final bytes = await buildInvoicePdfBytes(
+      invoice: invoice,
+      items: items,
+      business: business,
+    );
     await Printing.sharePdf(
-      bytes: await pdf.save(),
+      bytes: bytes,
       filename: 'factura_${invoice.invoiceNumber}.pdf',
     );
   }

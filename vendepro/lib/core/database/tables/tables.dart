@@ -222,6 +222,7 @@ class Expenses extends Table {
   TextColumn get description => text()();
   TextColumn get category => text()();
   TextColumn get supplierId => text().nullable()();
+  TextColumn get itemsJson => text().nullable()();
   DateTimeColumn get date => dateTime().withDefault(currentDateAndTime)();
   TextColumn get businessId => text()();
   TextColumn get status => text().withDefault(const Constant('paid'))(); // paid, pending

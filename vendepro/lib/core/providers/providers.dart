@@ -75,6 +75,13 @@ final invoicesStreamProvider = StreamProvider.autoDispose((ref) {
   return db.invoicesDao.watchAll(bId);
 });
 
+// Invoice partial payments stream
+final invoicePaymentsStreamProvider = StreamProvider.autoDispose((ref) {
+  final db = ref.watch(databaseProvider);
+  final bId = ref.watch(currentBusinessIdProvider);
+  return db.invoicesDao.watchAllPayments(bId);
+});
+
 // Customers stream
 final customersStreamProvider = StreamProvider.autoDispose((ref) {
   final db = ref.watch(databaseProvider);
@@ -151,22 +158,41 @@ final ncfSequencesProvider = StreamProvider.autoDispose((ref) {
   return db.ncfDao.watchAll(bId);
 });
 
-// Total Accounts Receivable (reactive to invoice stream updates)
+// Total Accounts Receivable (reactive to invoice & partial payment updates)
 final totalReceivableProvider = FutureProvider.autoDispose((ref) async {
   ref.watch(invoicesStreamProvider);
+  final allPayments = ref.watch(invoicePaymentsStreamProvider).valueOrNull;
   final db = ref.watch(databaseProvider);
   final bId = ref.watch(currentBusinessIdProvider);
   final invoices = await db.invoicesDao.getAll(bId);
+  final payments = allPayments ??
+      await (db.select(db.invoicePayments)
+            ..where((p) => p.businessId.equals(bId)))
+          .get();
+
+  final paidByInvoice = <String, double>{};
+  for (final p in payments) {
+    paidByInvoice[p.invoiceId] = (paidByInvoice[p.invoiceId] ?? 0.0) + p.amount;
+  }
+
   return invoices
       .where((inv) => inv.status == 'issued')
-      .fold<double>(0, (acc, inv) => acc + inv.total);
+      .fold<double>(0.0, (acc, inv) {
+    final paid = paidByInvoice[inv.id] ?? 0.0;
+    final remaining = (inv.total - paid).clamp(0.0, double.infinity);
+    return acc + remaining;
+  });
 });
 
-// Balance per customer
+// Balance per customer (reactive to partial payments)
 final customerBalanceProvider = FutureProvider.family<double, String>((ref, customerId) async {
+  ref.watch(invoicesStreamProvider);
+  ref.watch(invoicePaymentsStreamProvider);
   final db = ref.watch(databaseProvider);
   final invoices = await db.invoicesDao.getByCustomer(customerId);
-  final issuedInvoices = invoices.where((inv) => inv.status == 'issued' || inv.paymentMethod == 'credit').toList();
+  final issuedInvoices = invoices
+      .where((inv) => inv.status == 'issued')
+      .toList();
   
   double totalDebt = issuedInvoices.fold(0, (acc, inv) => acc + inv.total);
   

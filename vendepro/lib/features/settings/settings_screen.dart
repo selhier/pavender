@@ -10,6 +10,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/database/app_database.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/decimal_utils.dart';
 import '../../core/widgets/shared_widgets.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -74,16 +75,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             _phoneCtrl.text.isEmpty ? null : _phoneCtrl.text.trim()),
         email: drift.Value(
             _emailCtrl.text.isEmpty ? null : _emailCtrl.text.trim()),
-        taxRate: drift.Value(double.tryParse(_taxCtrl.text) ?? 0.0),
+        taxRate: drift.Value(DecimalUtils.parse(_taxCtrl.text) ?? 0.0),
         currency: drift.Value(_currency),
         currencySymbol: drift.Value(_currencySymbol),
         logoPath: drift.Value(_logoBase64),
         updatedAt: drift.Value(DateTime.now()),
       ));
       
+      final parsedFee = DecimalUtils.parse(_cardFeeCtrl.text) ?? 0.0;
       await db.businessDao.setSetting(
         'card_fee_percentage',
-        _cardFeeCtrl.text.trim().isEmpty ? '0' : _cardFeeCtrl.text.trim(),
+        parsedFee.toString(),
         businessId: bId,
       );
       
@@ -285,11 +287,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   children: [
                     _field('Tasa de impuesto (%)', _taxCtrl,
                         icon: Icons.percent_rounded,
-                        type: TextInputType.number),
+                        type: const TextInputType.numberWithOptions(decimal: true)),
                     const SizedBox(height: 12),
                     _field('Comisión de Tarjeta (%)', _cardFeeCtrl,
                         icon: Icons.credit_card_rounded,
-                        type: TextInputType.number),
+                        type: const TextInputType.numberWithOptions(decimal: true)),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       initialValue: _currency,

@@ -150,6 +150,7 @@ class StatCard extends StatelessWidget {
   final IconData icon;
   final Gradient gradient;
   final int index;
+  final VoidCallback? onTap;
 
   const StatCard({
     super.key,
@@ -159,11 +160,13 @@ class StatCard extends StatelessWidget {
     required this.icon,
     required this.gradient,
     this.index = 0,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     return _HoverableCard(
+      onTap: onTap,
       builder: (isHovered) => Container(
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(

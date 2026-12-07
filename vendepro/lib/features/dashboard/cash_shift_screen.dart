@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import 'package:intl/intl.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/decimal_utils.dart';
 import '../../core/database/app_database.dart';
 
 class CashShiftScreen extends ConsumerStatefulWidget {
@@ -27,8 +28,7 @@ class _CashShiftScreenState extends ConsumerState<CashShiftScreen> {
   }
 
   Future<void> _processSession(bool isOpenSession, CashSession? currentSession) async {
-    final amountText = _amountCtrl.text.replaceAll(RegExp(r'[^0-9.]'), '');
-    final amount = double.tryParse(amountText) ?? 0.0;
+    final amount = DecimalUtils.roundMoney(DecimalUtils.parse(_amountCtrl.text) ?? 0.0);
     
     if (amount <= 0 && !isOpenSession) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ingrese el monto contado')));

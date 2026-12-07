@@ -227,9 +227,11 @@ class _KpiRow extends StatelessWidget {
       StatCard(
         title: 'Ventas del Mes',
         value: currencyFmt.format(salesMonth),
+        subtitle: 'Ver gráficos',
         icon: Icons.calendar_month_rounded,
         gradient: AppColors.gradientAccent,
         index: 1,
+        onTap: () => context.push('/dashboard/sales'),
       ),
       StatCard(
         title: 'Por Cobrar',

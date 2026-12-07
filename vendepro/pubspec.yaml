@@ -67,6 +67,7 @@ dependencies:
   print_bluetooth_thermal: ^1.1.8
   esc_pos_utils_plus: ^2.0.3
   crypto: ^3.0.8
+  url_launcher: ^6.3.1
 
 dev_dependencies:
   flutter_test:

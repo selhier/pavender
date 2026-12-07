@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/database/app_database.dart';
 import '../../core/providers/providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/decimal_utils.dart';
 import '../../core/widgets/shared_widgets.dart';
 import '../../core/utils/dr_utils.dart';
 import 'package:simple_barcode_scanner/simple_barcode_scanner.dart';
@@ -33,14 +34,18 @@ class _CartItem {
   });
 
   double get subtotal =>
-      unitPrice * quantity * (1 - discount / 100);
+      DecimalUtils.roundMoney(unitPrice * quantity * (1 - discount / 100));
 
-  double itemTaxAmountFor(bool applyItbis) =>
-      applyItbis ? subtotal * taxRate : 0.0;
+  double itemTaxAmountFor(bool applyItbis, double defaultTaxRate) {
+    if (!applyItbis) return 0.0;
+    final rate = isService ? defaultTaxRate : taxRate;
+    return DecimalUtils.roundMoney(subtotal * rate);
+  }
 }
 
 class InvoiceCreateScreen extends ConsumerStatefulWidget {
-  const InvoiceCreateScreen({super.key});
+  final String? invoiceId;
+  const InvoiceCreateScreen({super.key, this.invoiceId});
   @override
   ConsumerState<InvoiceCreateScreen> createState() =>
       _InvoiceCreateScreenState();
@@ -48,6 +53,8 @@ class InvoiceCreateScreen extends ConsumerStatefulWidget {
 
 class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
   final List<_CartItem> _cart = [];
+  final Map<String, int> _originalInventoryQty = {};
+  Invoice? _editingInvoice;
   dynamic _selectedCustomer;
   String _paymentMethod = 'cash';
   final _notesCtrl = TextEditingController();
@@ -61,8 +68,77 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
   final _exchangeRateCtrl = TextEditingController(text: '1.0');
   String? _ncfType; // DR Localization
 
-  double get _subtotal => _cart.fold(0, (s, i) => s + i.subtotal);
-  // _tax and _total computed in build()
+  bool get _isEdit => widget.invoiceId != null;
+
+  double get _subtotal =>
+      DecimalUtils.roundMoney(_cart.fold(0.0, (s, i) => s + i.subtotal));
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isEdit) {
+      _loadExistingInvoice();
+    }
+  }
+
+  Future<void> _loadExistingInvoice() async {
+    setState(() => _isLoading = true);
+    try {
+      final db = ref.read(databaseProvider);
+      final inv = await db.invoicesDao.getById(widget.invoiceId!);
+      if (inv == null || !mounted) return;
+      final items = await db.invoicesDao.getItems(inv.id);
+      final customer = inv.customerId != null
+          ? await db.customersDao.getById(inv.customerId!)
+          : null;
+
+      _originalInventoryQty.clear();
+      final loadedCart = <_CartItem>[];
+      for (final item in items) {
+        final isService = item.productId.startsWith('service_');
+        final prod =
+            isService ? null : await db.productsDao.getById(item.productId);
+        if (!isService) {
+          _originalInventoryQty[item.productId] =
+              (_originalInventoryQty[item.productId] ?? 0) + item.quantity;
+        }
+        final inferredRate = item.subtotal > 0 && item.taxAmount > 0
+            ? (item.taxAmount / item.subtotal)
+            : (prod?.taxRate ?? 0.18);
+        loadedCart.add(_CartItem(
+          id: item.productId,
+          name: item.productName,
+          unitPrice: item.unitPrice,
+          isService: isService || prod == null,
+          minStock: prod?.minStock ?? 5,
+          quantity: item.quantity,
+          discount: item.discount,
+          taxRate: prod?.taxRate ?? inferredRate,
+        ));
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _editingInvoice = inv;
+        _selectedCustomer = customer ??
+            ((inv.customerName != null && inv.customerName != 'Cliente general')
+                ? (name: inv.customerName!, id: inv.customerId)
+                : null);
+        _paymentMethod = inv.paymentMethod;
+        _currency = inv.currency;
+        _exchangeRateCtrl.text = inv.exchangeRate.toString();
+        _ncfType = inv.ncfType;
+        _taxIdCtrl.text = inv.customerTaxId ?? '';
+        _notesCtrl.text = inv.notes ?? '';
+        _applyItbis = inv.taxAmount > 0;
+        _cart
+          ..clear()
+          ..addAll(loadedCart);
+      });
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -70,15 +146,17 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
     final categories = ref.watch(categoriesStreamProvider).value ?? [];
     final business = ref.watch(businessProvider).valueOrNull;
     final cardFeePct = ref.watch(cardFeeProvider).value ?? 0.0;
-    double totalTaxAmount =
-        _cart.fold(0, (s, i) => s + i.itemTaxAmountFor(_applyItbis));
-    double fee = _paymentMethod == 'card'
-        ? (_subtotal + totalTaxAmount) * (cardFeePct / 100.0)
-        : 0.0;
-    double finalTotal = _subtotal + totalTaxAmount + fee;
     final isMobile = MediaQuery.of(context).size.width < 768;
     final defaultTaxRate =
         (business != null && business.taxRate > 0) ? business.taxRate / 100.0 : 0.18;
+    double totalTaxAmount = DecimalUtils.roundMoney(
+      _cart.fold(0.0, (s, i) => s + i.itemTaxAmountFor(_applyItbis, defaultTaxRate)),
+    );
+    double fee = _paymentMethod == 'card'
+        ? DecimalUtils.roundMoney((_subtotal + totalTaxAmount) * (cardFeePct / 100.0))
+        : 0.0;
+    double finalTotal =
+        DecimalUtils.roundMoney(_subtotal + totalTaxAmount + fee);
 
     final width = MediaQuery.of(context).size.width;
     Widget cartPanel = Container(
@@ -266,9 +344,16 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
                   SizedBox(
                     width: double.infinity,
                     child: GradientButton(
-                      label: 'Emitir Factura',
+                      label: _isEdit ? 'Guardar Cambios' : 'Emitir Factura',
                       icon: Icons.receipt_rounded,
-                      onTap: _cart.isEmpty ? null : () => _save(finalTotal, totalTaxAmount, fee),
+                      onTap: _cart.isEmpty
+                          ? null
+                          : () => _save(
+                                finalTotal,
+                                totalTaxAmount,
+                                fee,
+                                defaultTaxRate,
+                              ),
                       isLoading: _isLoading,
                     ),
                   ),
@@ -444,7 +529,7 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
     return Scaffold(
       endDrawer: isMobile ? Drawer(child: cartPanel) : null,
       appBar: AppBar(
-        title: const Text('Nueva Factura'),
+        title: Text(_isEdit ? 'Editar Factura' : 'Nueva Factura'),
         leading: IconButton(
           icon: const Icon(Icons.close_rounded),
           onPressed: () => context.pop(),
@@ -463,10 +548,11 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
             ),
           if (!isMobile && _cart.isNotEmpty)
             TextButton.icon(
-              onPressed: () => _save(finalTotal, totalTaxAmount, fee),
+              onPressed: () =>
+                  _save(finalTotal, totalTaxAmount, fee, defaultTaxRate),
               icon: const Icon(Icons.check_rounded, color: AppColors.success),
-              label: const Text('Emitir',
-                  style: TextStyle(
+              label: Text(_isEdit ? 'Guardar' : 'Emitir',
+                  style: const TextStyle(
                       color: AppColors.success, fontWeight: FontWeight.w700)),
             ),
         ],
@@ -518,90 +604,87 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
     final descCtrl = TextEditingController();
     final priceCtrl = TextEditingController();
     final qtyCtrl = TextEditingController(text: '1');
-    bool serviceTaxed = _applyItbis;
 
     final item = await showDialog<_CartItem>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Agregar Servicio / Concepto'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: descCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Descripción del servicio *',
-                    hintText: 'Ej. Mantenimiento de equipo',
+      builder: (ctx) => AlertDialog(
+        title: const Text('Agregar Servicio / Concepto'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: descCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Descripción del servicio *',
+                  hintText: 'Ej. Mantenimiento de equipo',
+                ),
+                autofocus: true,
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: priceCtrl,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Precio *',
+                        prefixText: '\$ ',
+                      ),
+                    ),
                   ),
-                  autofocus: true,
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 2,
-                      child: TextField(
-                        controller: priceCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                        decoration: const InputDecoration(
-                          labelText: 'Precio *',
-                          prefixText: '\$ ',
-                        ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: qtyCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Cant.',
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextField(
-                        controller: qtyCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: 'Cant.',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text('Aplica ITBIS (${(defaultTaxRate * 100).toStringAsFixed(0)}%)'),
-                  value: serviceTaxed,
-                  onChanged: (v) => setDialogState(() => serviceTaxed = v),
-                ),
-              ],
-            ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _applyItbis
+                    ? 'Aplicará ITBIS (${(defaultTaxRate * 100).toStringAsFixed(0)}%) según el interruptor de la factura.'
+                    : 'Factura exenta de ITBIS (puedes activarlo en el resumen).',
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final name = descCtrl.text.trim();
-                final price = double.tryParse(priceCtrl.text.trim()) ?? 0.0;
-                final qty = int.tryParse(qtyCtrl.text.trim()) ?? 1;
-                if (name.isEmpty || price <= 0 || qty <= 0) return;
-
-                Navigator.pop(
-                  ctx,
-                  _CartItem(
-                    id: 'service_${const Uuid().v4()}',
-                    name: name,
-                    unitPrice: price,
-                    quantity: qty,
-                    isService: true,
-                    taxRate: serviceTaxed ? defaultTaxRate : 0.0,
-                  ),
-                );
-              },
-              child: const Text('Agregar'),
-            ),
-          ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final name = descCtrl.text.trim();
+              final price = DecimalUtils.parse(priceCtrl.text) ?? 0.0;
+              final qty = int.tryParse(qtyCtrl.text.trim()) ?? 1;
+              if (name.isEmpty || price <= 0 || qty <= 0) return;
+
+              Navigator.pop(
+                ctx,
+                _CartItem(
+                  id: 'service_${const Uuid().v4()}',
+                  name: name,
+                  unitPrice: DecimalUtils.roundMoney(price),
+                  quantity: qty,
+                  isService: true,
+                  taxRate: defaultTaxRate,
+                ),
+              );
+            },
+            child: const Text('Agregar'),
+          ),
+        ],
       ),
     );
 
@@ -646,7 +729,12 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
     }
   }
 
-  Future<void> _save(double total, double taxAmount, double feeAmount) async {
+  Future<void> _save(
+    double total,
+    double taxAmount,
+    double feeAmount,
+    double defaultTaxRate,
+  ) async {
     if (_cart.isEmpty) return;
     if (_ncfType != null && _taxIdCtrl.text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -661,12 +749,12 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
     try {
       final db = ref.read(databaseProvider);
       final bId = ref.read(currentBusinessIdProvider);
-      final id = const Uuid().v4();
-      final invoiceNum =
+      final id = widget.invoiceId ?? const Uuid().v4();
+      final invoiceNum = _editingInvoice?.invoiceNumber ??
           'FAC-${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}';
 
-      String? ncf;
-      if (_ncfType != null) {
+      String? ncf = _editingInvoice?.ncf;
+      if (_ncfType != null && (ncf == null || _editingInvoice?.ncfType != _ncfType)) {
         ncf = await db.ncfDao.getNextNCF(bId, _ncfType!);
         if (ncf == null) {
           setState(() => _isLoading = false);
@@ -714,10 +802,93 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
             return;
           }
         }
+      } else if (_ncfType == null) {
+        ncf = null;
       }
 
       final String status = _paymentMethod == 'credit' ? 'issued' : 'paid';
       final now = DateTime.now();
+      final totalDiscount = DecimalUtils.roundMoney(
+        _cart.fold<double>(
+          0.0,
+          (s, i) => s + (i.unitPrice * i.quantity - i.subtotal),
+        ),
+      );
+      final exchangeRate = DecimalUtils.parse(_exchangeRateCtrl.text) ?? 1.0;
+
+      if (_isEdit) {
+        await db.invoicesDao.updateInvoice(InvoicesCompanion(
+          id: drift.Value(id),
+          invoiceNumber: drift.Value(invoiceNum),
+          ncf: drift.Value(ncf),
+          ncfType: drift.Value(_ncfType),
+          customerId: drift.Value(_selectedCustomer?.id),
+          customerName:
+              drift.Value(_selectedCustomer?.name ?? 'Cliente general'),
+          customerTaxId:
+              drift.Value(_taxIdCtrl.text.isEmpty ? null : _taxIdCtrl.text),
+          status: drift.Value(status),
+          subtotal: drift.Value(_subtotal),
+          taxAmount: drift.Value(taxAmount),
+          discountAmount: drift.Value(totalDiscount),
+          total: drift.Value(total),
+          paymentMethod: drift.Value(_paymentMethod),
+          currency: drift.Value(_currency),
+          exchangeRate: drift.Value(exchangeRate),
+          businessId: drift.Value(bId),
+          notes: drift.Value(_notesCtrl.text.isEmpty ? null : _notesCtrl.text),
+          updatedAt: drift.Value(now),
+        ));
+
+        final newCompanions = _cart
+            .map((item) => InvoiceItemsCompanion(
+                  id: drift.Value(const Uuid().v4()),
+                  invoiceId: drift.Value(id),
+                  productId: drift.Value(item.id),
+                  productName: drift.Value(item.name),
+                  unitPrice: drift.Value(item.unitPrice),
+                  quantity: drift.Value(item.quantity),
+                  discount: drift.Value(item.discount),
+                  taxAmount: drift.Value(
+                      item.itemTaxAmountFor(_applyItbis, defaultTaxRate)),
+                  subtotal: drift.Value(item.subtotal),
+                ))
+            .toList();
+        await db.invoicesDao.replaceItems(id, newCompanions);
+
+        // Compute stock differences between original and edited cart
+        final newInventoryQty = <String, int>{};
+        final minStockById = <String, int>{};
+        final nameById = <String, String>{};
+        for (final item in _cart) {
+          if (!item.isService) {
+            newInventoryQty[item.id] =
+                (newInventoryQty[item.id] ?? 0) + item.quantity;
+            minStockById[item.id] = item.minStock;
+            nameById[item.id] = item.name;
+          }
+        }
+        final allProdIds = {
+          ..._originalInventoryQty.keys,
+          ...newInventoryQty.keys,
+        };
+        final List<String> lowStockItems = [];
+        for (final pid in allProdIds) {
+          final delta =
+              (_originalInventoryQty[pid] ?? 0) - (newInventoryQty[pid] ?? 0);
+          if (delta != 0) {
+            final nextStock = await db.productsDao.adjustStock(pid, delta);
+            if (delta < 0 && nextStock <= (minStockById[pid] ?? 5)) {
+              lowStockItems.add(nameById[pid] ?? pid);
+            }
+          }
+        }
+
+        if (mounted) {
+          context.pop();
+        }
+        return;
+      }
 
       await db.invoicesDao.insertInvoice(InvoicesCompanion(
         id: drift.Value(id),
@@ -731,10 +902,11 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
         status: drift.Value(status),
         subtotal: drift.Value(_subtotal),
         taxAmount: drift.Value(taxAmount),
+        discountAmount: drift.Value(totalDiscount),
         total: drift.Value(total),
         paymentMethod: drift.Value(_paymentMethod),
         currency: drift.Value(_currency),
-        exchangeRate: drift.Value(double.tryParse(_exchangeRateCtrl.text) ?? 1.0),
+        exchangeRate: drift.Value(exchangeRate),
         businessId: drift.Value(bId),
         notes: drift.Value(_notesCtrl.text.isEmpty ? null : _notesCtrl.text),
         createdAt: drift.Value(now),
@@ -752,7 +924,8 @@ class _InvoiceCreateScreenState extends ConsumerState<InvoiceCreateScreen> {
           unitPrice: drift.Value(item.unitPrice),
           quantity: drift.Value(item.quantity),
           discount: drift.Value(item.discount),
-          taxAmount: drift.Value(item.itemTaxAmountFor(_applyItbis)),
+          taxAmount: drift.Value(
+              item.itemTaxAmountFor(_applyItbis, defaultTaxRate)),
           subtotal: drift.Value(item.subtotal),
         ));
 
@@ -975,7 +1148,7 @@ class _CartItemTile extends StatelessWidget {
         title: const Text('Aplicar Descuento'),
         content: TextField(
           controller: ctrl,
-          keyboardType: TextInputType.number,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: const InputDecoration(
             labelText: 'Porcentaje (%)',
             suffixText: '%',
@@ -985,7 +1158,10 @@ class _CartItemTile extends StatelessWidget {
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
           TextButton(
-            onPressed: () => Navigator.pop(context, double.tryParse(ctrl.text) ?? 0.0),
+            onPressed: () => Navigator.pop(
+              context,
+              (DecimalUtils.parse(ctrl.text) ?? 0.0).clamp(0.0, 100.0),
+            ),
             child: const Text('Aplicar'),
           ),
         ],

@@ -4331,6 +4331,12 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
   late final GeneratedColumn<String> supplierId = GeneratedColumn<String>(
       'supplier_id', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _itemsJsonMeta =
+      const VerificationMeta('itemsJson');
+  @override
+  late final GeneratedColumn<String> itemsJson = GeneratedColumn<String>(
+      'items_json', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _dateMeta = const VerificationMeta('date');
   @override
   late final GeneratedColumn<DateTime> date = GeneratedColumn<DateTime>(
@@ -4383,6 +4389,7 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
         description,
         category,
         supplierId,
+        itemsJson,
         date,
         businessId,
         status,
@@ -4431,6 +4438,10 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
           supplierId.isAcceptableOrUnknown(
               data['supplier_id']!, _supplierIdMeta));
     }
+    if (data.containsKey('items_json')) {
+      context.handle(_itemsJsonMeta,
+          itemsJson.isAcceptableOrUnknown(data['items_json']!, _itemsJsonMeta));
+    }
     if (data.containsKey('date')) {
       context.handle(
           _dateMeta, date.isAcceptableOrUnknown(data['date']!, _dateMeta));
@@ -4478,6 +4489,8 @@ class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense> {
           .read(DriftSqlType.string, data['${effectivePrefix}category'])!,
       supplierId: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}supplier_id']),
+      itemsJson: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}items_json']),
       date: attachedDatabase.typeMapping
           .read(DriftSqlType.dateTime, data['${effectivePrefix}date'])!,
       businessId: attachedDatabase.typeMapping
@@ -4505,6 +4518,7 @@ class Expense extends DataClass implements Insertable<Expense> {
   final String description;
   final String category;
   final String? supplierId;
+  final String? itemsJson;
   final DateTime date;
   final String businessId;
   final String status;
@@ -4517,6 +4531,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       required this.description,
       required this.category,
       this.supplierId,
+      this.itemsJson,
       required this.date,
       required this.businessId,
       required this.status,
@@ -4532,6 +4547,9 @@ class Expense extends DataClass implements Insertable<Expense> {
     map['category'] = Variable<String>(category);
     if (!nullToAbsent || supplierId != null) {
       map['supplier_id'] = Variable<String>(supplierId);
+    }
+    if (!nullToAbsent || itemsJson != null) {
+      map['items_json'] = Variable<String>(itemsJson);
     }
     map['date'] = Variable<DateTime>(date);
     map['business_id'] = Variable<String>(businessId);
@@ -4551,6 +4569,9 @@ class Expense extends DataClass implements Insertable<Expense> {
       supplierId: supplierId == null && nullToAbsent
           ? const Value.absent()
           : Value(supplierId),
+      itemsJson: itemsJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(itemsJson),
       date: Value(date),
       businessId: Value(businessId),
       status: Value(status),
@@ -4569,6 +4590,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       description: serializer.fromJson<String>(json['description']),
       category: serializer.fromJson<String>(json['category']),
       supplierId: serializer.fromJson<String?>(json['supplierId']),
+      itemsJson: serializer.fromJson<String?>(json['itemsJson']),
       date: serializer.fromJson<DateTime>(json['date']),
       businessId: serializer.fromJson<String>(json['businessId']),
       status: serializer.fromJson<String>(json['status']),
@@ -4586,6 +4608,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       'description': serializer.toJson<String>(description),
       'category': serializer.toJson<String>(category),
       'supplierId': serializer.toJson<String?>(supplierId),
+      'itemsJson': serializer.toJson<String?>(itemsJson),
       'date': serializer.toJson<DateTime>(date),
       'businessId': serializer.toJson<String>(businessId),
       'status': serializer.toJson<String>(status),
@@ -4601,6 +4624,7 @@ class Expense extends DataClass implements Insertable<Expense> {
           String? description,
           String? category,
           Value<String?> supplierId = const Value.absent(),
+          Value<String?> itemsJson = const Value.absent(),
           DateTime? date,
           String? businessId,
           String? status,
@@ -4613,6 +4637,7 @@ class Expense extends DataClass implements Insertable<Expense> {
         description: description ?? this.description,
         category: category ?? this.category,
         supplierId: supplierId.present ? supplierId.value : this.supplierId,
+        itemsJson: itemsJson.present ? itemsJson.value : this.itemsJson,
         date: date ?? this.date,
         businessId: businessId ?? this.businessId,
         status: status ?? this.status,
@@ -4629,6 +4654,7 @@ class Expense extends DataClass implements Insertable<Expense> {
       category: data.category.present ? data.category.value : this.category,
       supplierId:
           data.supplierId.present ? data.supplierId.value : this.supplierId,
+      itemsJson: data.itemsJson.present ? data.itemsJson.value : this.itemsJson,
       date: data.date.present ? data.date.value : this.date,
       businessId:
           data.businessId.present ? data.businessId.value : this.businessId,
@@ -4647,6 +4673,7 @@ class Expense extends DataClass implements Insertable<Expense> {
           ..write('description: $description, ')
           ..write('category: $category, ')
           ..write('supplierId: $supplierId, ')
+          ..write('itemsJson: $itemsJson, ')
           ..write('date: $date, ')
           ..write('businessId: $businessId, ')
           ..write('status: $status, ')
@@ -4659,7 +4686,7 @@ class Expense extends DataClass implements Insertable<Expense> {
 
   @override
   int get hashCode => Object.hash(id, amount, description, category, supplierId,
-      date, businessId, status, synced, createdAt, updatedAt);
+      itemsJson, date, businessId, status, synced, createdAt, updatedAt);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -4669,6 +4696,7 @@ class Expense extends DataClass implements Insertable<Expense> {
           other.description == this.description &&
           other.category == this.category &&
           other.supplierId == this.supplierId &&
+          other.itemsJson == this.itemsJson &&
           other.date == this.date &&
           other.businessId == this.businessId &&
           other.status == this.status &&
@@ -4683,6 +4711,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
   final Value<String> description;
   final Value<String> category;
   final Value<String?> supplierId;
+  final Value<String?> itemsJson;
   final Value<DateTime> date;
   final Value<String> businessId;
   final Value<String> status;
@@ -4696,6 +4725,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     this.description = const Value.absent(),
     this.category = const Value.absent(),
     this.supplierId = const Value.absent(),
+    this.itemsJson = const Value.absent(),
     this.date = const Value.absent(),
     this.businessId = const Value.absent(),
     this.status = const Value.absent(),
@@ -4710,6 +4740,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     required String description,
     required String category,
     this.supplierId = const Value.absent(),
+    this.itemsJson = const Value.absent(),
     this.date = const Value.absent(),
     required String businessId,
     this.status = const Value.absent(),
@@ -4728,6 +4759,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     Expression<String>? description,
     Expression<String>? category,
     Expression<String>? supplierId,
+    Expression<String>? itemsJson,
     Expression<DateTime>? date,
     Expression<String>? businessId,
     Expression<String>? status,
@@ -4742,6 +4774,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       if (description != null) 'description': description,
       if (category != null) 'category': category,
       if (supplierId != null) 'supplier_id': supplierId,
+      if (itemsJson != null) 'items_json': itemsJson,
       if (date != null) 'date': date,
       if (businessId != null) 'business_id': businessId,
       if (status != null) 'status': status,
@@ -4758,6 +4791,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       Value<String>? description,
       Value<String>? category,
       Value<String?>? supplierId,
+      Value<String?>? itemsJson,
       Value<DateTime>? date,
       Value<String>? businessId,
       Value<String>? status,
@@ -4771,6 +4805,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
       description: description ?? this.description,
       category: category ?? this.category,
       supplierId: supplierId ?? this.supplierId,
+      itemsJson: itemsJson ?? this.itemsJson,
       date: date ?? this.date,
       businessId: businessId ?? this.businessId,
       status: status ?? this.status,
@@ -4798,6 +4833,9 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
     }
     if (supplierId.present) {
       map['supplier_id'] = Variable<String>(supplierId.value);
+    }
+    if (itemsJson.present) {
+      map['items_json'] = Variable<String>(itemsJson.value);
     }
     if (date.present) {
       map['date'] = Variable<DateTime>(date.value);
@@ -4831,6 +4869,7 @@ class ExpensesCompanion extends UpdateCompanion<Expense> {
           ..write('description: $description, ')
           ..write('category: $category, ')
           ..write('supplierId: $supplierId, ')
+          ..write('itemsJson: $itemsJson, ')
           ..write('date: $date, ')
           ..write('businessId: $businessId, ')
           ..write('status: $status, ')
@@ -11223,6 +11262,7 @@ typedef $$ExpensesTableCreateCompanionBuilder = ExpensesCompanion Function({
   required String description,
   required String category,
   Value<String?> supplierId,
+  Value<String?> itemsJson,
   Value<DateTime> date,
   required String businessId,
   Value<String> status,
@@ -11237,6 +11277,7 @@ typedef $$ExpensesTableUpdateCompanionBuilder = ExpensesCompanion Function({
   Value<String> description,
   Value<String> category,
   Value<String?> supplierId,
+  Value<String?> itemsJson,
   Value<DateTime> date,
   Value<String> businessId,
   Value<String> status,
@@ -11269,6 +11310,9 @@ class $$ExpensesTableFilterComposer
 
   ColumnFilters<String> get supplierId => $composableBuilder(
       column: $table.supplierId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get itemsJson => $composableBuilder(
+      column: $table.itemsJson, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<DateTime> get date => $composableBuilder(
       column: $table.date, builder: (column) => ColumnFilters(column));
@@ -11313,6 +11357,9 @@ class $$ExpensesTableOrderingComposer
   ColumnOrderings<String> get supplierId => $composableBuilder(
       column: $table.supplierId, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get itemsJson => $composableBuilder(
+      column: $table.itemsJson, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<DateTime> get date => $composableBuilder(
       column: $table.date, builder: (column) => ColumnOrderings(column));
 
@@ -11355,6 +11402,9 @@ class $$ExpensesTableAnnotationComposer
 
   GeneratedColumn<String> get supplierId => $composableBuilder(
       column: $table.supplierId, builder: (column) => column);
+
+  GeneratedColumn<String> get itemsJson =>
+      $composableBuilder(column: $table.itemsJson, builder: (column) => column);
 
   GeneratedColumn<DateTime> get date =>
       $composableBuilder(column: $table.date, builder: (column) => column);
@@ -11403,6 +11453,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             Value<String> description = const Value.absent(),
             Value<String> category = const Value.absent(),
             Value<String?> supplierId = const Value.absent(),
+            Value<String?> itemsJson = const Value.absent(),
             Value<DateTime> date = const Value.absent(),
             Value<String> businessId = const Value.absent(),
             Value<String> status = const Value.absent(),
@@ -11417,6 +11468,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             description: description,
             category: category,
             supplierId: supplierId,
+            itemsJson: itemsJson,
             date: date,
             businessId: businessId,
             status: status,
@@ -11431,6 +11483,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             required String description,
             required String category,
             Value<String?> supplierId = const Value.absent(),
+            Value<String?> itemsJson = const Value.absent(),
             Value<DateTime> date = const Value.absent(),
             required String businessId,
             Value<String> status = const Value.absent(),
@@ -11445,6 +11498,7 @@ class $$ExpensesTableTableManager extends RootTableManager<
             description: description,
             category: category,
             supplierId: supplierId,
+            itemsJson: itemsJson,
             date: date,
             businessId: businessId,
             status: status,
